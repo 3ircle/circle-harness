@@ -768,10 +768,22 @@
       const innerThink = clone.querySelector('[class*="ds-think"], [class*="think"], details, [class*="reasoning"]');
       if (innerThink) innerThink.remove();
       clone.querySelectorAll('.ds-bridge-msg-btn').forEach(el => el.remove());
+      // Remove Claude Code UI tool cards from extracted text
+      clone.querySelectorAll('.ds-claude-tool-card, .ds-claude-result-card').forEach(el => el.remove());
+      // Unhide raw JSON sources so innerText extracts the full original JSON
+      clone.querySelectorAll('.ds-claude-raw-source').forEach(el => {
+        el.style.display = '';
+        el.classList.remove('ds-claude-raw-source');
+      });
       messageText = clone.innerText.trim();
     } else {
       const clone = container.cloneNode(true);
       clone.querySelectorAll('.ds-bridge-msg-btn').forEach(el => el.remove());
+      clone.querySelectorAll('.ds-claude-tool-card, .ds-claude-result-card').forEach(el => el.remove());
+      clone.querySelectorAll('.ds-claude-raw-source').forEach(el => {
+        el.style.display = '';
+        el.classList.remove('ds-claude-raw-source');
+      });
       messageText = clone.innerText.trim();
     }
 
@@ -1383,11 +1395,401 @@
     });
   }
 
+  // ==========================================================================
+  // Claude Code Desktop UI Transformer for DeepSeek Chat
+  // ==========================================================================
+
+  function extractJsonObjects(text) {
+    if (!text || typeof text !== 'string') return [];
+    const objects = [];
+
+    // 1. Try finding ```json ... ``` or ``` ... ``` blocks
+    const fenceRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+    let match;
+    while ((match = fenceRegex.exec(text)) !== null) {
+      const code = match[1].trim();
+      try {
+        const obj = JSON.parse(code);
+        if (obj && typeof obj === 'object') {
+          objects.push(obj);
+        }
+      } catch (e) {
+        objects.push(...extractBalancedJson(code));
+      }
+    }
+
+    if (objects.length > 0) return objects;
+    return extractBalancedJson(text);
+  }
+
+  function extractBalancedJson(text) {
+    const list = [];
+    if (!text) return list;
+    let i = 0;
+    const n = text.length;
+
+    while (i < n) {
+      if (text[i] === '{') {
+        let depth = 0;
+        let inString = false;
+        let escape = false;
+        let start = i;
+
+        for (let j = start; j < n; j++) {
+          const char = text[j];
+
+          if (escape) {
+            escape = false;
+            continue;
+          }
+
+          if (char === '\\' && inString) {
+            escape = true;
+            continue;
+          }
+
+          if (char === '"') {
+            inString = !inString;
+            continue;
+          }
+
+          if (!inString) {
+            if (char === '{') {
+              depth++;
+            } else if (char === '}') {
+              depth--;
+              if (depth === 0) {
+                const candidate = text.substring(start, j + 1);
+                try {
+                  const parsed = JSON.parse(candidate);
+                  if (parsed && typeof parsed === 'object') {
+                    list.push(parsed);
+                    i = j;
+                  }
+                } catch (err) {}
+                break;
+              }
+            }
+          }
+        }
+      }
+      i++;
+    }
+    return list;
+  }
+
+  // Transform Assistant Tool Calls (Raw JSON -> Sleek Claude Code Tool Card)
+  function transformAssistantToolCalls() {
+    const codeBlocks = document.querySelectorAll('.md-code-block:not([data-claude-transformed]), .ds-markdown pre:not([data-claude-transformed])');
+
+    codeBlocks.forEach(block => {
+      if (block.closest('.ds-claude-tool-card') || block.closest('.ds-claude-result-card')) return;
+      if (block.closest('.fbb737a4')) return; // ignore user message code blocks
+
+      const text = block.innerText || '';
+      if (!text.includes('"tool"') || text.includes('"tool_result"')) return;
+
+      const jsonObjs = extractJsonObjects(text);
+      const toolCalls = jsonObjs.filter(obj => obj && typeof obj.tool === 'string');
+      if (toolCalls.length === 0) return;
+
+      block.setAttribute('data-claude-transformed', 'true');
+      block.classList.add('ds-claude-raw-source');
+
+      toolCalls.forEach(call => {
+        const card = createClaudeToolCallCard(call, text);
+        if (block.parentElement) {
+          block.parentElement.insertBefore(card, block);
+        }
+      });
+    });
+  }
+
+  function createClaudeToolCallCard(call, rawText) {
+    const card = document.createElement('div');
+    const tool = (call.tool || '').toLowerCase().trim();
+    const params = call.params || {};
+
+    card.className = 'ds-claude-tool-card';
+    card.setAttribute('data-tool', tool);
+
+    let icon = '⚡';
+    let action = 'Tool';
+    let target = '';
+
+    if (tool === 'bash') {
+      icon = '💻';
+      action = 'Run';
+      target = params.command || 'bash command';
+    } else if (tool === 'read_file') {
+      icon = '📄';
+      action = 'Read';
+      target = params.file_path || '';
+    } else if (tool === 'write_file') {
+      icon = '📝';
+      action = 'Write';
+      target = params.file_path || '';
+    } else if (tool === 'edit_file') {
+      icon = '✏️';
+      action = 'Edit';
+      target = params.file_path || '';
+    } else if (tool === 'list_dir') {
+      icon = '📁';
+      action = 'List';
+      target = params.path || '.';
+      if (params.recursive) target += ' (recursive)';
+    } else {
+      action = tool;
+      target = Object.values(params).filter(v => typeof v === 'string').join(', ') || '';
+    }
+
+    let detailHtml = '';
+    if (tool === 'bash') {
+      detailHtml = `
+        <div class="ds-claude-terminal-cmd">
+          <span class="ds-claude-prompt">$</span>
+          <span class="ds-claude-cmd-text">${escapeHtml(params.command || '')}</span>
+        </div>
+      `;
+    } else if (tool === 'edit_file') {
+      detailHtml = `
+        <div class="ds-claude-file-meta">
+          <span>File:</span> <code>${escapeHtml(params.file_path || '')}</code>
+        </div>
+        <div class="ds-claude-diff-preview">
+          <div class="ds-claude-diff-chunk removed">- ${escapeHtml(params.old_string || '')}</div>
+          <div class="ds-claude-diff-chunk added">+ ${escapeHtml(params.new_string || '')}</div>
+        </div>
+      `;
+    } else if (tool === 'write_file') {
+      const content = params.content || '';
+      const contentPreview = content.substring(0, 400);
+      detailHtml = `
+        <div class="ds-claude-file-meta">
+          <span>Write to:</span> <code>${escapeHtml(params.file_path || '')}</code>
+        </div>
+        <div class="ds-claude-code-preview">${escapeHtml(contentPreview)}${content.length > 400 ? '\n... (truncated preview)' : ''}</div>
+      `;
+    } else if (tool === 'read_file') {
+      detailHtml = `
+        <div class="ds-claude-file-meta">
+          <span>File:</span> <code>${escapeHtml(params.file_path || '')}</code>
+          ${params.offset ? `<span class="ds-claude-badge-subtle">offset: ${params.offset}</span>` : ''}
+          ${params.limit ? `<span class="ds-claude-badge-subtle">limit: ${params.limit}</span>` : ''}
+        </div>
+      `;
+    } else if (tool === 'list_dir') {
+      detailHtml = `
+        <div class="ds-claude-file-meta">
+          <span>Directory:</span> <code>${escapeHtml(params.path || '.')}</code>
+          ${params.recursive ? '<span class="ds-claude-badge-subtle">recursive</span>' : ''}
+          ${params.max_entries ? `<span class="ds-claude-badge-subtle">max_entries: ${params.max_entries}</span>` : ''}
+        </div>
+      `;
+    } else {
+      detailHtml = `<div class="ds-claude-code-preview">${escapeHtml(JSON.stringify(params, null, 2))}</div>`;
+    }
+
+    card.innerHTML = `
+      <div class="ds-claude-tool-header">
+        <div class="ds-claude-tool-left">
+          <div class="ds-claude-tool-icon-wrap">${icon}</div>
+          <span class="ds-claude-tool-action">${escapeHtml(action)}</span>
+          <code class="ds-claude-tool-target" title="${escapeHtml(target)}">${escapeHtml(target)}</code>
+        </div>
+        <div class="ds-claude-tool-right">
+          <span class="ds-claude-status-badge">
+            <span class="ds-claude-status-dot"></span>
+            <span>Completed</span>
+          </span>
+          <span class="ds-claude-chevron">▾</span>
+        </div>
+      </div>
+      <div class="ds-claude-tool-body">
+        ${detailHtml}
+        <div class="ds-claude-tool-footer">
+          <button type="button" class="ds-claude-view-raw-btn">Raw JSON</button>
+        </div>
+        <div class="ds-claude-tool-raw" style="display: none;">
+          <pre><code>${escapeHtml(JSON.stringify(call, null, 2))}</code></pre>
+        </div>
+      </div>
+    `;
+
+    const header = card.querySelector('.ds-claude-tool-header');
+    header.addEventListener('click', () => {
+      card.classList.toggle('expanded');
+    });
+
+    const rawBtn = card.querySelector('.ds-claude-view-raw-btn');
+    const rawBox = card.querySelector('.ds-claude-tool-raw');
+    rawBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const isHidden = rawBox.style.display === 'none';
+      rawBox.style.display = isHidden ? 'block' : 'none';
+      rawBtn.textContent = isHidden ? 'Hide JSON' : 'Raw JSON';
+    });
+
+    return card;
+  }
+
+  // Transform User Tool Results (Raw user message -> Sleek Terminal Result Card)
+  function transformUserToolResults() {
+    const userContainers = document.querySelectorAll('.fbb737a4:not([data-claude-transformed]), div[data-virtual-list-item-key]:not([data-claude-transformed])');
+
+    userContainers.forEach(container => {
+      const text = container.innerText || '';
+      if (!text.includes('"tool_result"')) return;
+
+      const jsonObjs = extractJsonObjects(text);
+      const toolResults = jsonObjs
+        .map(obj => obj && obj.tool_result)
+        .filter(res => res && typeof res === 'object');
+
+      if (toolResults.length === 0) return;
+
+      container.setAttribute('data-claude-transformed', 'true');
+
+      // Target speech bubble container and remove background/borders
+      const bubble = container.matches('.fbb737a4') ? container : container.querySelector('.fbb737a4');
+      if (bubble) {
+        bubble.classList.add('ds-claude-result-container');
+        const collText = bubble.querySelector('.ds-collapsible-text');
+        if (collText) collText.classList.add('ds-claude-raw-source');
+        const toggleBtn = bubble.querySelector('.ds-collapsible-text-toggle-button');
+        if (toggleBtn) toggleBtn.classList.add('ds-claude-raw-source');
+
+        toolResults.forEach(res => {
+          const card = createClaudeResultCard(res);
+          bubble.appendChild(card);
+        });
+      } else {
+        const msg = container.querySelector('.ds-message');
+        if (msg) msg.classList.add('ds-claude-result-container');
+        toolResults.forEach(res => {
+          const card = createClaudeResultCard(res);
+          container.appendChild(card);
+        });
+      }
+    });
+  }
+
+  function createClaudeResultCard(res) {
+    const card = document.createElement('div');
+    const isSuccess = Boolean(res.success);
+    const tool = res.tool || 'tool';
+    const output = res.output !== null && res.output !== undefined ? String(res.output) : '';
+    const error = res.error !== null && res.error !== undefined ? String(res.error) : '';
+
+    const lines = (output || error).split('\n');
+    const lineCount = lines.length;
+
+    let summary = '';
+    if (!isSuccess) {
+      summary = (error.split('\n')[0] || 'Execution failed').substring(0, 75);
+    } else if (lineCount === 1 && lines[0].length < 75) {
+      summary = lines[0];
+    } else {
+      summary = `${lineCount} line${lineCount !== 1 ? 's' : ''}`;
+    }
+
+    card.className = `ds-claude-result-card ${isSuccess ? 'success' : 'error'}`;
+    const displayText = isSuccess ? (output || '(Command executed successfully with no output)') : (error || 'Error');
+
+    card.innerHTML = `
+      <div class="ds-claude-result-header">
+        <div class="ds-claude-result-left">
+          <span class="ds-claude-result-status-icon">${isSuccess ? '✓' : '✗'}</span>
+          <span class="ds-claude-result-title">Result:</span>
+          <span class="ds-claude-result-badge">${escapeHtml(tool)}</span>
+          <span class="ds-claude-result-summary" title="${escapeHtml(summary)}">${escapeHtml(summary)}</span>
+        </div>
+        <div class="ds-claude-result-right">
+          <span class="ds-claude-result-lines">${lineCount} lines</span>
+          <span class="ds-claude-chevron">▾</span>
+        </div>
+      </div>
+      <div class="ds-claude-result-body">
+        <div class="ds-claude-terminal-box ${isSuccess ? '' : 'error-text'}">${escapeHtml(displayText)}</div>
+      </div>
+    `;
+
+    // Collapsed by default if long (> 6 lines)
+    if (lineCount > 6) {
+      card.classList.add('collapsed');
+    }
+
+    const header = card.querySelector('.ds-claude-result-header');
+    header.addEventListener('click', () => {
+      card.classList.toggle('collapsed');
+    });
+
+    return card;
+  }
+
+  // Clean Sidebar Table of Contents / Outline
+  function cleanSidebarOutline() {
+    const tocItems = document.querySelectorAll('._72b6158:not([data-claude-cleaned]), ._189b4a0 ._81e7b5e div:not([data-claude-cleaned])');
+
+    tocItems.forEach(item => {
+      const text = item.textContent || '';
+      if (!text.includes('"tool"') && !text.includes('```json')) return;
+
+      if (text.includes('"tool_result"')) {
+        const match = text.match(/"tool":\s*"([^"]+)"/);
+        const toolName = match ? match[1] : 'tool';
+        item.setAttribute('data-claude-cleaned', 'true');
+        item.innerHTML = `<span class="ds-claude-toc-badge result">⚡ خروجی: <strong>${escapeHtml(toolName)}</strong></span>`;
+      } else if (text.includes('"tool":')) {
+        const match = text.match(/"tool":\s*"([^"]+)"/);
+        const toolName = match ? match[1] : 'tool';
+        item.setAttribute('data-claude-cleaned', 'true');
+        item.innerHTML = `<span class="ds-claude-toc-badge call">⚡ ابزار: <strong>${escapeHtml(toolName)}</strong></span>`;
+      }
+    });
+  }
+
+  // Inject Claude Code Header Command Center Bar
+  function injectHeaderStatusBar() {
+    const header = document.querySelector('.the-header, ._765a5cd');
+    if (!header) return;
+
+    let bar = document.getElementById('ds-claude-header-status-bar');
+    const projectName = lastConfiguredProjectName || (lastConfiguredProjectPath ? lastConfiguredProjectPath.split(/[\\/]/).pop() : 'Harness');
+    const modeInfo = MODE_METADATA[activePermissionMode] || { title: 'Bypass permissions' };
+    const wtBranch = currentWorktreeState.enabled && currentWorktreeState.branch ? currentWorktreeState.branch : null;
+
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'ds-claude-header-status-bar';
+      bar.className = 'ds-claude-header-bar';
+
+      const insertPoint = header.querySelector('._9986c0c, ._9fcbeda') || header.firstElementChild;
+      if (insertPoint && insertPoint.nextSibling) {
+        header.insertBefore(bar, insertPoint.nextSibling);
+      } else {
+        header.appendChild(bar);
+      }
+    }
+
+    bar.innerHTML = `
+      <span class="ds-claude-header-dot"></span>
+      <span class="ds-claude-header-project">${escapeHtml(projectName)}</span>
+      <span class="ds-claude-header-sep">/</span>
+      <span class="ds-claude-header-mode">${escapeHtml(modeInfo.title)}</span>
+      ${wtBranch ? `<span class="ds-claude-header-sep">🌿</span><span class="ds-claude-header-worktree">${escapeHtml(wtBranch)}</span>` : ''}
+    `;
+  }
+
   // --- Main DOM Observer & Auto-Send Trigger ---
   function handleDomUpdate() {
     syncSessionWithCurrentUrl();
     injectInputToolbarToggle();
     injectMessageButtons();
+    transformAssistantToolCalls();
+    transformUserToolResults();
+    cleanSidebarOutline();
+    injectHeaderStatusBar();
 
     const containers = getAllAssistantContainers();
     if (containers.length === 0) return;
@@ -1442,8 +1844,15 @@
     }
   }
 
+  let domUpdatePending = false;
   const observer = new MutationObserver(() => {
-    handleDomUpdate();
+    if (!domUpdatePending) {
+      domUpdatePending = true;
+      requestAnimationFrame(() => {
+        domUpdatePending = false;
+        handleDomUpdate();
+      });
+    }
   });
 
   observer.observe(document.documentElement, {
