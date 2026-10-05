@@ -1485,6 +1485,7 @@
     codeBlocks.forEach(block => {
       if (block.closest('.ds-claude-tool-card') || block.closest('.ds-claude-result-card')) return;
       if (block.closest('.fbb737a4')) return; // ignore user message code blocks
+      if (block.tagName === 'PRE' && block.closest('.md-code-block')) return;
 
       const text = block.innerText || '';
       if (!text.includes('"tool"') || text.includes('"tool_result"')) return;
@@ -1493,13 +1494,14 @@
       const toolCalls = jsonObjs.filter(obj => obj && typeof obj.tool === 'string');
       if (toolCalls.length === 0) return;
 
-      block.setAttribute('data-claude-transformed', 'true');
-      block.classList.add('ds-claude-raw-source');
+      const targetElementToHide = block.closest('.md-code-block') || block;
+      targetElementToHide.setAttribute('data-claude-transformed', 'true');
+      targetElementToHide.classList.add('ds-claude-raw-source');
 
       toolCalls.forEach(call => {
         const card = createClaudeToolCallCard(call, text);
-        if (block.parentElement) {
-          block.parentElement.insertBefore(card, block);
+        if (targetElementToHide.parentElement) {
+          targetElementToHide.parentElement.insertBefore(card, targetElementToHide);
         }
       });
     });
@@ -1635,10 +1637,13 @@
 
   // Transform User Tool Results (Raw user message -> Sleek Terminal Result Card)
   function transformUserToolResults() {
-    const userContainers = document.querySelectorAll('.fbb737a4:not([data-claude-transformed]), div[data-virtual-list-item-key]:not([data-claude-transformed])');
+    const userNodes = document.querySelectorAll('.fbb737a4:not([data-claude-transformed]), .ds-message:not([data-claude-transformed])');
 
-    userContainers.forEach(container => {
-      const text = container.innerText || '';
+    userNodes.forEach(node => {
+      // Must not be assistant message
+      if (node.closest('.ds-markdown') || node.querySelector('.ds-markdown, .ds-assistant-message-main-content')) return;
+
+      const text = node.innerText || '';
       if (!text.includes('"tool_result"')) return;
 
       const jsonObjs = extractJsonObjects(text);
@@ -1648,29 +1653,33 @@
 
       if (toolResults.length === 0) return;
 
-      container.setAttribute('data-claude-transformed', 'true');
+      node.setAttribute('data-claude-transformed', 'true');
+      node.classList.add('ds-claude-result-container');
 
-      // Target speech bubble container and remove background/borders
-      const bubble = container.matches('.fbb737a4') ? container : container.querySelector('.fbb737a4');
-      if (bubble) {
-        bubble.classList.add('ds-claude-result-container');
-        const collText = bubble.querySelector('.ds-collapsible-text');
-        if (collText) collText.classList.add('ds-claude-raw-source');
-        const toggleBtn = bubble.querySelector('.ds-collapsible-text-toggle-button');
-        if (toggleBtn) toggleBtn.classList.add('ds-claude-raw-source');
+      // Check for parent message wrapper as well
+      const parentMsg = node.closest('.ds-message');
+      if (parentMsg) {
+        parentMsg.classList.add('ds-claude-result-container');
+        parentMsg.setAttribute('data-claude-transformed', 'true');
+      }
 
-        toolResults.forEach(res => {
-          const card = createClaudeResultCard(res);
-          bubble.appendChild(card);
-        });
+      // Hide the text children
+      const collText = node.querySelector('.ds-collapsible-text') || (node.classList.contains('ds-collapsible-text') ? node : null);
+      if (collText) {
+        collText.classList.add('ds-claude-raw-source');
       } else {
-        const msg = container.querySelector('.ds-message');
-        if (msg) msg.classList.add('ds-claude-result-container');
-        toolResults.forEach(res => {
-          const card = createClaudeResultCard(res);
-          container.appendChild(card);
+        node.querySelectorAll('span, pre, code').forEach(el => {
+          if (!el.closest('.ds-claude-result-card')) el.classList.add('ds-claude-raw-source');
         });
       }
+
+      const toggleBtn = node.querySelector('.ds-collapsible-text-toggle-button');
+      if (toggleBtn) toggleBtn.classList.add('ds-claude-raw-source');
+
+      toolResults.forEach(res => {
+        const card = createClaudeResultCard(res);
+        node.appendChild(card);
+      });
     });
   }
 
