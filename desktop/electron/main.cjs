@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const BACKEND_HOST = '127.0.0.1';
 const BACKEND_PORT = 8000;
@@ -35,8 +35,15 @@ function startLocalUiServer() {
         target = path.join(distDir, 'index.html');
       }
       const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-      fs.createReadStream(target).pipe(res);
+      fs.readFile(target, (err, content) => {
+        if (err) {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+        res.end(content);
+      });
     });
     uiServer.on('error', reject);
     uiServer.listen(0, BACKEND_HOST, () => {
@@ -65,31 +72,57 @@ async function ensureBackendRunning() {
     return true;
   }
 
-  const repoRoot = path.resolve(__dirname, '..', '..');
-  const backendDir = path.join(repoRoot, 'backend');
-  const managePy = path.join(backendDir, 'manage.py');
-  if (!fs.existsSync(managePy)) {
-    return false;
-  }
+  // 1) Packaged standalone backend executable (bundled via electron-builder extraResources)
+  const bundledExe = path.join(
+    process.resourcesPath || '',
+    'backend',
+    process.platform === 'win32' ? 'circle-backend.exe' : 'circle-backend'
+  );
 
-  const winVenvPy = path.join(backendDir, '.venv', 'Scripts', 'python.exe');
-  const unixVenvPy = path.join(backendDir, '.venv', 'bin', 'python');
-  const pythonExe = fs.existsSync(winVenvPy)
-    ? winVenvPy
-    : fs.existsSync(unixVenvPy)
-    ? unixVenvPy
-    : 'python';
-
-  backendProcess = spawn(
-    pythonExe,
-    [managePy, 'runserver', `${BACKEND_HOST}:${BACKEND_PORT}`, '--noreload'],
-    {
-      cwd: backendDir,
+  if (app.isPackaged && fs.existsSync(bundledExe)) {
+    const userDataDir = app.getPath('userData');
+    fs.mkdirSync(userDataDir, { recursive: true });
+    backendProcess = spawn(bundledExe, [], {
+      cwd: path.dirname(bundledExe),
       stdio: 'pipe',
       windowsHide: true,
-      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      env: {
+        ...process.env,
+        PYTHONUNBUFFERED: '1',
+        CIRCLE_DATA_DIR: userDataDir,
+        CIRCLE_BROWSER_PROFILE_DIR: path.join(userDataDir, 'browser_profile'),
+        CIRCLE_BACKEND_HOST: BACKEND_HOST,
+        CIRCLE_BACKEND_PORT: String(BACKEND_PORT),
+      },
+    });
+  } else {
+    // 2) Development mode fallback: launch Django from repo backend/
+    const repoRoot = path.resolve(__dirname, '..', '..');
+    const backendDir = path.join(repoRoot, 'backend');
+    const managePy = path.join(backendDir, 'manage.py');
+    if (!fs.existsSync(managePy)) {
+      return false;
     }
-  );
+
+    const winVenvPy = path.join(backendDir, '.venv', 'Scripts', 'python.exe');
+    const unixVenvPy = path.join(backendDir, '.venv', 'bin', 'python');
+    const pythonExe = fs.existsSync(winVenvPy)
+      ? winVenvPy
+      : fs.existsSync(unixVenvPy)
+      ? unixVenvPy
+      : 'python';
+
+    backendProcess = spawn(
+      pythonExe,
+      [managePy, 'runserver', `${BACKEND_HOST}:${BACKEND_PORT}`, '--noreload'],
+      {
+        cwd: backendDir,
+        stdio: 'pipe',
+        windowsHide: true,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      }
+    );
+  }
 
   backendProcess.stdout.on('data', (d) => {
     process.stdout.write(`[backend] ${d.toString()}`);
@@ -101,8 +134,8 @@ async function ensureBackendRunning() {
     backendProcess = null;
   });
 
-  // Poll until Django is accepting connections (up to 15s)
-  for (let i = 0; i < 30; i++) {
+  // Poll until Django is accepting connections (up to 25s for first-run migrations)
+  for (let i = 0; i < 50; i++) {
     if (await isBackendAlive()) {
       return true;
     }
@@ -113,6 +146,7 @@ async function ensureBackendRunning() {
 
 async function createWindow() {
   const isWindows = process.platform === 'win32';
+  const iconPath = path.resolve(__dirname, '..', 'build', 'icon.ico');
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -120,6 +154,7 @@ async function createWindow() {
     minHeight: 680,
     backgroundColor: '#262624',
     title: 'Circle',
+    ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     ...(isWindows
       ? {
           titleBarStyle: 'hidden',
@@ -202,7 +237,14 @@ app.on('will-quit', () => {
   }
   if (backendProcess) {
     try {
-      backendProcess.kill();
+      if (process.platform === 'win32' && backendProcess.pid) {
+        execFileSync('taskkill', ['/pid', String(backendProcess.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+      } else {
+        backendProcess.kill();
+      }
     } catch (_) {}
     backendProcess = null;
   }

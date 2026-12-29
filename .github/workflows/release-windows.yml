@@ -1,0 +1,106 @@
+name: Build & Release Windows App
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Windows Executables
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements.txt"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "desktop/package-lock.json"
+
+      - name: Install backend dependencies & run tests
+        shell: pwsh
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          python manage.py test
+
+      - name: Build standalone backend (PyInstaller)
+        shell: pwsh
+        working-directory: backend
+        run: |
+          $env:PYTHONPATH = (Get-Location).Path
+          $env:DJANGO_SETTINGS_MODULE = "core.settings"
+          $scriptsDir = (Resolve-Path "providers_module\scripts").Path
+          pyinstaller --onedir --noconfirm --clean --name circle-backend `
+            --paths . `
+            --distpath ..\desktop\build-resources `
+            --workpath build `
+            --specpath build `
+            --add-data "${scriptsDir};providers_module/scripts" `
+            --collect-submodules core `
+            --collect-submodules chat_module `
+            --collect-submodules utils_module `
+            --collect-submodules tools_module `
+            --collect-submodules providers_module `
+            --collect-submodules rest_framework `
+            --collect-data rest_framework `
+            --collect-data tzdata `
+            --collect-all playwright `
+            --hidden-import django.db.backends.sqlite3 `
+            --hidden-import django.core.management.commands.migrate `
+            --hidden-import django.core.management.commands.runserver `
+            --hidden-import django.contrib.admin `
+            --hidden-import django.contrib.auth `
+            --hidden-import django.contrib.contenttypes `
+            --hidden-import django.contrib.sessions `
+            --hidden-import django.contrib.messages `
+            --hidden-import django.contrib.staticfiles `
+            --exclude-module tkinter `
+            run_server.py
+
+      - name: Install desktop dependencies & build Windows executables
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run dist:win
+
+      - name: Read app version
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content desktop/package.json -Raw | ConvertFrom-Json
+          echo "version=$($pkg.version)" >> $env:GITHUB_OUTPUT
+          echo "tag=v$($pkg.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Circle ${{ steps.meta.outputs.tag }}
+          target_commitish: main
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            desktop/release/Circle-*-Portable.exe
+            desktop/release/Circle-Setup-*.exe

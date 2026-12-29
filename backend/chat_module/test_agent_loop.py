@@ -182,8 +182,8 @@ class Phase2ToolsAndMiddlewareTests(TestCase):
         self.assertIn("+    return 'Hello World'", diff)
 
     def test_local_desktop_cors_and_tool_list_api(self):
-        # Local Vite / Tauri origins allowed with CORS headers
-        for origin in ("http://localhost:5173", "http://127.0.0.1:1420", "tauri://localhost"):
+        # Local Electron / Vite origins allowed with CORS headers
+        for origin in ("http://localhost:5173", "http://127.0.0.1:4173", "http://127.0.0.1:8000"):
             opt = self.client.options("/chat/tools/", HTTP_ORIGIN=origin)
             self.assertEqual(opt.status_code, 204)
             self.assertEqual(opt["Access-Control-Allow-Origin"], origin)
@@ -207,7 +207,7 @@ class Phase2ToolsAndMiddlewareTests(TestCase):
             '<｜｜DSML｜｜ parameter name="params" string="false">{"file_path": "build.gradle"}</｜｜DSML｜｜ parameter>\n'
             '</｜｜DSML｜｜ invoke>\n'
             '<｜｜DSML｜｜ invoke name="bash">\n'
-            '<｜｜DSML｜｜ parameter name="params" string="false">{"command": "git status", "cwd": "C:\\Users\\3ircle\\Documents\\projects\\mc_clicker"}</｜｜DSML｜｜ parameter>\n'
+            '<｜｜DSML｜｜ parameter name="params" string="false">{"command": "git status", "cwd": "C:\\projects\\sample_app"}</｜｜DSML｜｜ parameter>\n'
             '</｜｜DSML｜｜ invoke>\n'
             '</｜｜DSML｜｜ calls>'
         )

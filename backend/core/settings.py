@@ -17,12 +17,16 @@ from pathlib import Path
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Writable runtime data directory (defaults to BASE_DIR in dev; set via CIRCLE_DATA_DIR in packaged app)
+DATA_DIR = Path(os.environ.get("CIRCLE_DATA_DIR", "").strip() or BASE_DIR).resolve()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
 
 def _load_or_create_secret_key() -> str:
     env_key = os.environ.get("DJANGO_SECRET_KEY", "").strip()
     if env_key:
         return env_key
-    key_file = BASE_DIR / ".circle_secret_key"
+    key_file = DATA_DIR / ".circle_secret_key"
     if key_file.exists():
         stored = key_file.read_text(encoding="utf-8").strip()
         if stored:
@@ -110,7 +114,7 @@ WSGI_APPLICATION = 'core.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'NAME': DATA_DIR / 'db.sqlite3',
     }
 }
 

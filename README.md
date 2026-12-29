@@ -5,12 +5,11 @@ A local coding agent cockpit combining a Django tool-execution backend, a Playwr
 ## Architecture
 
 - **`backend/`** — Django + DRF server providing:
-  - **`chat_module/`** — Session persistence, autonomous multi-step agent loop (SSE streaming), approval flow, and workspace diff/rollback endpoints.
+  - **`chat_module/`** — Session persistence, autonomous multi-step agent loop (SSE streaming), approval flow, and workspace diff endpoints.
   - **`providers_module/`** — Persistent-profile Playwright browser bridge for DeepSeek Web with real-time SSE interception and human-in-the-loop captcha/login recovery.
   - **`tools_module/`** — Sandboxed workspace tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob_files`, `grep_search`, `bash`), permission modes (`manual`, `accept_edits`, `plan`, `bypass_permissions`), and unified diff generation.
   - **`utils_module/`** — Git Worktree lifecycle management (create, status, diff, squash/ff/merge, discard) and system prompt generation.
 - **`desktop/`** — Electron + React + TypeScript + Tailwind CSS desktop client with project grouping, tool activity cards, approval banners, live diff drawer, and Git Worktree management modal.
-- **`extensions/deepseek/`** — Optional Chrome Manifest V3 extension bridging `chat.deepseek.com` directly to the local backend.
 
 ## Quick Start
 
@@ -57,6 +56,10 @@ For hot-reload development:
 cd desktop
 npm run dev
 ```
+
+## Windows Releases (CI/CD)
+
+Every push to `main` automatically runs backend tests, bundles the standalone Django backend and Electron app into `Circle-<version>-Portable.exe` and `Circle-Setup-<version>.exe`, and publishes them to **GitHub Releases** via `.github/workflows/release-windows.yml`.
 
 ## Running Tests
 

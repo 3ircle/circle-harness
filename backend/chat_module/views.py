@@ -4,7 +4,6 @@ import json
 import time
 import secrets
 import threading
-from django.shortcuts import render
 from django.http import StreamingHttpResponse
 from rest_framework import generics
 from rest_framework.renderers import BaseRenderer, JSONRenderer
@@ -12,26 +11,21 @@ from rest_framework.response import Response
 from rest_framework import status
 from .models import ChatSession, ChatMessage
 from .serializers import (
-    MessageSerializer,
-    SystemPromptSerializer,
     ChatSessionSerializer,
     ChatMessageSerializer,
     AgentRunSerializer,
     AgentApproveSerializer,
 )
-from .agent_loop import AgentOrchestrator, resolve_workspace_tool_params
-from utils_module.utils import genarate_system_prompt, build_system_prompt, get_default_environment
+from .agent_loop import AgentOrchestrator
+from utils_module.utils import build_system_prompt, get_default_environment
 from utils_module.worktree import WorktreeManager, validate_git_ref
-from tools_module import ToolRegistry, PermissionMode, PermissionManager
-from tools_module.diff_utils import compute_tool_diff_preview
-from tools_module.parser import parse_tool_calls
-from tools_module.path_utils import resolve_within_workspace
+from tools_module import ToolRegistry, PermissionMode
 
 
 class PendingApprovalStore:
     """
-    In-memory store for single-use, short-lived server-issued tool approval tickets.
-    Prevents ToolExecuteView from blindly executing arbitrary unapproved tool calls.
+    In-memory store for single-use, short-lived server-issued tool approval tickets
+    used by AgentOrchestrator's human-in-the-loop approval flow.
     """
     TTL_SECONDS = 600
     _lock = threading.Lock()
@@ -84,242 +78,6 @@ def _safe_permission_mode(mode_val: str) -> PermissionMode:
         return PermissionMode(mode_val)
     except ValueError:
         return PermissionMode.MANUAL
-
-
-def resolve_session_and_project_path(session_id: str, client_project_path: str = ""):
-    """
-    Finds ChatSession by session_id, or auto-binds new DeepSeek UUID to a temporary placeholder
-    session (session_*). Fails closed to 'manual' mode when no session is found.
-    Returns (chat_session, effective_path, permission_mode).
-    When worktree isolation is active, effective_path points to the isolated worktree directory.
-    """
-    chat_session = None
-    if session_id:
-        chat_session = ChatSession.objects.filter(session_id=session_id).first()
-
-    if not chat_session:
-        # Only auto-bind a real DeepSeek UUID to a temporary placeholder session (session_*),
-        # never overwrite an already-bound real session's UUID or an existing project_path!
-        recent = ChatSession.objects.exclude(project_path="").order_by("-updated_at").first()
-        if recent:
-            if session_id and not session_id.startswith("session_") and recent.session_id.startswith("session_"):
-                recent.session_id = session_id
-                if not recent.project_path and client_project_path:
-                    recent.project_path = client_project_path
-                    recent.project_name = os.path.basename(os.path.normpath(client_project_path)) or recent.project_name
-                recent.save()
-                chat_session = recent
-                print(f"🔗 [Auto-Bound Session] Linked DeepSeek UUID '{session_id}' -> Project '{recent.project_name}' ({recent.project_path})")
-            elif not session_id or session_id.startswith("session_"):
-                chat_session = recent
-
-    effective_path = ""
-    if chat_session:
-        effective_path = chat_session.effective_path
-    elif client_project_path:
-        effective_path = client_project_path
-
-    # Fail-closed: unknown sessions default to 'manual' (require approval) instead of 'bypass_permissions'
-    mode = chat_session.permission_mode if chat_session else PermissionMode.MANUAL.value
-    return chat_session, effective_path, mode
-
-
-def resolve_tool_params(tool_name: str, params: dict, project_path: str) -> dict:
-    """
-    Ensures file paths and bash cwd strictly resolve INSIDE the session's local project_path.
-    Raises ValueError if a path escapes the workspace (via absolute path, '..', or symlink).
-    """
-    return resolve_workspace_tool_params(tool_name, params, project_path)
-
-
-class MessageView(generics.GenericAPIView):
-    serializer_class = MessageSerializer
-
-    def post(self, request, *args, **kwargs):
-        # Handle lightweight health/connection ping without polluting ChatMessage DB
-        if request.data.get("ping"):
-            return Response({"status": "ok", "pong": True}, status=status.HTTP_200_OK)
-
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
-
-        message_text = data.get("message", "")
-        thinking_text = data.get("thinking")
-        role = data.get("role", "assistant")
-        model = data.get("model", "deepseek")
-        url = data.get("url", "")
-        session_id = data.get("session_id") or ""
-        client_project_path = data.get("project_path") or ""
-
-        chat_session, project_path, mode = resolve_session_and_project_path(session_id, client_project_path)
-
-        saved_msg = ChatMessage.objects.create(
-            session=chat_session,
-            session_slug=session_id,
-            role=role,
-            message=message_text,
-            thinking=thinking_text,
-            model=model,
-            url=url,
-        )
-
-        print("\n" + "=" * 70)
-        print(f"📩 [New Message Received] (ID: #{saved_msg.id} | Session: {session_id or 'unknown'})")
-        if thinking_text:
-            print(f"\n🧠 [Thinking / Reasoning]:\n{thinking_text}")
-        print(f"\n💬 [Message Content]:\n{message_text}")
-        print("=" * 70 + "\n")
-
-        # Parse potential tool calls ONLY from assistant messages
-        tool_calls = parse_tool_calls(message_text) if role == "assistant" else []
-        tool_execution_info = None
-
-        if tool_calls:
-            print(f"🔧 [Tool Calls Detected] Total: {len(tool_calls)} | Session: {session_id or 'unknown'} | Mode: {mode}")
-
-            executed_items = []
-            approval_items = []
-            chat_reply_blocks = []
-
-            for idx, tc in enumerate(tool_calls):
-                tool_name = tc.get("tool", "")
-                raw_params = tc.get("params", {})
-
-                try:
-                    params = resolve_tool_params(tool_name, raw_params, project_path)
-                except ValueError as path_err:
-                    err_msg = str(path_err)
-                    print(f"🚫 [Path Blocked #{idx+1}] '{tool_name}': {err_msg}")
-                    reply_block = {
-                        "tool_result": {
-                            "tool": tool_name,
-                            "success": False,
-                            "output": None,
-                            "error": err_msg
-                        }
-                    }
-                    executed_items.append({"tool": tool_name, "params": raw_params, "result": reply_block["tool_result"]})
-                    chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
-                    continue
-
-                tool_obj = ToolRegistry.get(tool_name) if ToolRegistry else None
-                if not tool_obj:
-                    err_msg = f"Tool '{tool_name}' is not registered. Available: {ToolRegistry.list_tool_names() if ToolRegistry else []}"
-                    reply_block = {
-                        "tool_result": {
-                            "tool": tool_name,
-                            "success": False,
-                            "output": None,
-                            "error": err_msg
-                        }
-                    }
-                    executed_items.append({"tool": tool_name, "params": params, "result": reply_block["tool_result"]})
-                    chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
-                    continue
-
-                perm_check = PermissionManager.check_permission(tool_obj.category, _safe_permission_mode(mode))
-
-                if perm_check.get("requires_approval"):
-                    print(f"⚠️ [Tool Requires Approval #{idx+1}] '{tool_name}' in '{mode}' mode: {perm_check['reason']}")
-                    approval_id = PendingApprovalStore.create(
-                        session_id=session_id,
-                        tool=tool_name,
-                        params=params,
-                        project_path=project_path,
-                    )
-                    approval_items.append({
-                        "index": idx,
-                        "approval_id": approval_id,
-                        "tool": tool_name,
-                        "params": params,
-                        "reason": perm_check["reason"],
-                        "mode": mode,
-                        "diff_preview": compute_tool_diff_preview(tool_name, params),
-                    })
-                elif not perm_check.get("allowed", True):
-                    reason = perm_check.get("reason", "Tool execution blocked.")
-                    print(f"🚫 [Tool Blocked #{idx+1}] '{tool_name}' in '{mode}' mode: {reason}")
-                    reply_block = {
-                        "tool_result": {
-                            "tool": tool_name,
-                            "success": False,
-                            "output": None,
-                            "error": reason
-                        }
-                    }
-                    executed_items.append({"tool": tool_name, "params": params, "result": reply_block["tool_result"]})
-                    chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
-                else:
-                    # Permitted automatically
-                    print(f"⚡ [Executing Tool #{idx+1}/{len(tool_calls)}] '{tool_name}' with params: {params}")
-                    exec_res = ToolRegistry.execute_tool(tool_name, params, mode=mode)
-                    reply_block = {
-                        "tool_result": {
-                            "tool": tool_name,
-                            "success": exec_res.success,
-                            "output": exec_res.output,
-                            "error": exec_res.error
-                        }
-                    }
-                    executed_items.append({"tool": tool_name, "params": params, "result": reply_block["tool_result"]})
-                    chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
-                    print(f"✅ [Tool Result #{idx+1}] '{tool_name}' Success: {exec_res.success} | Output length: {len(str(exec_res.output))}")
-
-            if approval_items:
-                tool_execution_info = {
-                    "has_tool_call": True,
-                    "action": "requires_approval",
-                    "count": len(approval_items),
-                    "approval_items": approval_items,
-                    "executed_so_far": executed_items,
-                    "tool": approval_items[0]["tool"],
-                    "params": approval_items[0]["params"],
-                    "reason": approval_items[0]["reason"],
-                    "mode": mode
-                }
-            else:
-                full_chat_reply = "\n\n".join(chat_reply_blocks)
-                tool_names = [tc.get("tool") for tc in tool_calls]
-                tool_execution_info = {
-                    "has_tool_call": True,
-                    "action": "executed",
-                    "count": len(tool_calls),
-                    "tool": ", ".join(tool_names),
-                    "tools": tool_names,
-                    "results": executed_items,
-                    "chat_reply": full_chat_reply
-                }
-
-        response_data = {
-            "status": "success",
-            "message_id": saved_msg.id,
-            "session_id": session_id,
-            "saved": True,
-            "tool_execution": tool_execution_info
-        }
-
-        return Response(response_data, status=status.HTTP_200_OK)
-
-
-class SystemPrompt(generics.GenericAPIView):
-    serializer_class = SystemPromptSerializer
-
-    def post(self, request, *args, **kwargs):
-        # Handle lightweight health/connection ping without polluting ChatMessage DB
-        if request.data.get("ping"):
-            return Response({"status": "ok", "pong": True}, status=status.HTTP_200_OK)
-
-        serializer = self.get_serializer(data=request.data)
-        if serializer.is_valid():
-            result = genarate_system_prompt(serializer.validated_data)
-        else:
-            result = genarate_system_prompt(request.data)
-        return Response(result, status=status.HTTP_200_OK)
-
-    def get(self, request, *args, **kwargs):
-        result = genarate_system_prompt({})
-        return Response(result, status=status.HTTP_200_OK)
 
 
 class SessionDetailView(generics.GenericAPIView):
@@ -722,99 +480,6 @@ class SessionModeUpdateView(generics.GenericAPIView):
             },
             status=status.HTTP_200_OK,
         )
-
-
-class ToolExecuteView(generics.GenericAPIView):
-    """
-    Executes one or multiple user-approved tools on the host using server-issued single-use
-    approval tickets (approval_id). Prevents unapproved direct RCE bypassing permission modes.
-    POST /chat/tools/execute/
-    Payload:
-      { "tools": [ {"approval_id": "...", "tool": "...", "params": {...}}, ... ], "session_id": "..." }
-    """
-
-    def post(self, request, *args, **kwargs):
-        session_id = request.data.get("session_id", "")
-        client_project_path = request.data.get("project_path", "")
-        chat_session, project_path, mode = resolve_session_and_project_path(session_id, client_project_path)
-
-        raw_tools = request.data.get("tools")
-        if not raw_tools:
-            single_approval_id = request.data.get("approval_id")
-            single_tool = request.data.get("tool")
-            single_params = request.data.get("params", {})
-            if single_approval_id or single_tool:
-                raw_tools = [{"approval_id": single_approval_id, "tool": single_tool, "params": single_params}]
-            else:
-                raw_tools = []
-
-        if not raw_tools:
-            return Response({"success": False, "error": "No tools provided for execution."}, status=status.HTTP_400_BAD_REQUEST)
-
-        results = []
-        chat_reply_blocks = []
-
-        for item in raw_tools:
-            approval_id = item.get("approval_id")
-            approved = PendingApprovalStore.consume(approval_id, session_id=session_id)
-            if not approved:
-                t_name = item.get("tool", "unknown")
-                err_msg = "Forbidden: missing, expired, or invalid approval_id."
-                reply_dict = {
-                    "tool_result": {
-                        "tool": t_name,
-                        "success": False,
-                        "output": None,
-                        "error": err_msg,
-                    }
-                }
-                results.append({"tool": t_name, "params": {}, "result": reply_dict["tool_result"]})
-                chat_reply_blocks.append(f"```json\n{json.dumps(reply_dict, indent=2, ensure_ascii=False)}\n```")
-                continue
-
-            # Execute ONLY the server-stored tool and workspace-confined params from the approval ticket
-            t_name = approved["tool"]
-            target_workspace = approved["project_path"] or project_path
-            try:
-                params = resolve_tool_params(t_name, approved["params"], target_workspace)
-            except ValueError as path_err:
-                reply_dict = {
-                    "tool_result": {
-                        "tool": t_name,
-                        "success": False,
-                        "output": None,
-                        "error": str(path_err),
-                    }
-                }
-                results.append({"tool": t_name, "params": {}, "result": reply_dict["tool_result"]})
-                chat_reply_blocks.append(f"```json\n{json.dumps(reply_dict, indent=2, ensure_ascii=False)}\n```")
-                continue
-
-            print(f"⚡ [Manual Execution Approved] Tool: '{t_name}' | Project: '{target_workspace}' | Params: {params}")
-            exec_res = ToolRegistry.execute_tool(t_name, params, mode=mode, bypass_approval=True)
-            reply_dict = {
-                "tool_result": {
-                    "tool": t_name,
-                    "success": exec_res.success,
-                    "output": exec_res.output,
-                    "error": exec_res.error
-                }
-            }
-            results.append({"tool": t_name, "params": params, "result": reply_dict["tool_result"]})
-            chat_reply_blocks.append(f"```json\n{json.dumps(reply_dict, indent=2, ensure_ascii=False)}\n```")
-
-        full_chat_reply = "\n\n".join(chat_reply_blocks)
-        first_output = results[0]["result"]["output"] if results else ""
-        first_success = all(r["result"]["success"] for r in results) if results else False
-
-        http_status = status.HTTP_200_OK if first_success or any(r["result"]["error"] != "Forbidden: missing, expired, or invalid approval_id." for r in results) else status.HTTP_403_FORBIDDEN
-
-        return Response({
-            "success": first_success,
-            "results": results,
-            "output": first_output,
-            "chat_reply": full_chat_reply
-        }, status=http_status)
 
 
 class WorkspaceDiffView(generics.GenericAPIView):

@@ -31,6 +31,12 @@ backend/.circle_browser/
 desktop/node_modules/
 desktop/dist/
 desktop/release/
+desktop/build-resources/
+
+# PyInstaller build artifacts
+backend/build/
+backend/dist/
+backend/*.spec
 
 # Local AI / IDE worktrees & caches
 .claude/

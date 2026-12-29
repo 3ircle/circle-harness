@@ -3,12 +3,7 @@ from django.http import HttpResponse, JsonResponse
 
 
 TRUSTED_LOCAL_ORIGIN_RE = re.compile(
-    r"^(?:"
-    r"chrome-extension://[a-zA-Z0-9_\-]+"
-    r"|tauri://localhost"
-    r"|https?://tauri\.localhost"
-    r"|http://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?"
-    r")$"
+    r"^http://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$"
 )
 
 
@@ -21,8 +16,8 @@ def is_trusted_origin(origin: str) -> bool:
 class LocalOriginSecurityMiddleware:
     """
     Blocks cross-origin external web requests (CSRF / drive-by attacks) against the local
-    Circle Harness backend while allowing trusted local desktop UI origins (Tauri, Electron,
-    localhost dev server), Chrome extensions, and local CLI/test clients.
+    Circle Harness backend while allowing trusted local desktop UI origins (Electron local
+    UI server and Vite dev server) and local CLI/test clients.
     """
 
     def __init__(self, get_response):

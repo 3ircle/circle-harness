@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +19,18 @@ from .sse_parser import DeepSeekSSEParser
 
 
 SESSION_URL_RE = re.compile(r"/a/chat/s/([a-zA-Z0-9_\-]+)")
-HOOK_SCRIPT_PATH = Path(__file__).resolve().parent / "scripts" / "deepseek_stream_hook.js"
+
+
+def _resolve_hook_script_path() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = Path(meipass) / "providers_module" / "scripts" / "deepseek_stream_hook.js"
+        if candidate.exists():
+            return candidate
+    return Path(__file__).resolve().parent / "scripts" / "deepseek_stream_hook.js"
+
+
+HOOK_SCRIPT_PATH = _resolve_hook_script_path()
 
 
 @dataclass
@@ -58,7 +70,8 @@ class DeepSeekBrowserProvider(BaseChatProvider):
         browser_channel: Optional[str] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        default_profile = Path(__file__).resolve().parent.parent / ".circle_browser" / "deepseek_profile"
+        data_root = Path(os.environ.get("CIRCLE_DATA_DIR", "").strip() or Path(__file__).resolve().parent.parent)
+        default_profile = data_root / ".circle_browser" / "deepseek_profile"
         env_profile = os.environ.get("CIRCLE_BROWSER_PROFILE_DIR", "").strip()
         self.profile_dir = Path(profile_dir or env_profile or default_profile).resolve()
         self.requested_channel = browser_channel or os.environ.get("CIRCLE_BROWSER_CHANNEL", "").strip() or None
