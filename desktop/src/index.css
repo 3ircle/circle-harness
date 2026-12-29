@@ -1,0 +1,223 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #262624;
+  --bg-sidebar: #1f1e1d;
+  --bg-surface: #30302e;
+  --bg-code: #1a1918;
+  --text-primary: #eceae4;
+  --text-secondary: #a8a69e;
+  --text-muted: #7a7871;
+  --accent-claude: #d97757;
+  --accent-claude-hover: #e48565;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb: #575652;
+  --scrollbar-track: transparent;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "Vazirmatn", Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+.font-claude-serif {
+  font-family: "Vazirmatn", Georgia, "Times New Roman", Cambria, serif;
+}
+
+/* Native <dialog> modal scroll containment & backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(12, 12, 11, 0.72);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog[open] {
+  margin: auto;
+}
+
+/* Electron frameless titlebar drag helpers */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Claude Desktop editorial Markdown typography */
+.claude-prose {
+  line-height: 1.75;
+  font-size: 0.96rem;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.claude-prose > :first-child {
+  margin-top: 0;
+}
+
+.claude-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.claude-prose h1 {
+  font-size: 1.4rem;
+  font-weight: 650;
+  line-height: 1.35;
+  margin: 1.25rem 0 0.6rem;
+  color: #faf9f5;
+  letter-spacing: -0.015em;
+}
+
+.claude-prose h2 {
+  font-size: 1.18rem;
+  font-weight: 650;
+  line-height: 1.4;
+  margin: 1.15rem 0 0.5rem;
+  color: #faf9f5;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.claude-prose h3 {
+  font-size: 1.03rem;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0.95rem 0 0.4rem;
+  color: #f5f3ec;
+}
+
+.claude-prose h4,
+.claude-prose h5,
+.claude-prose h6 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 0.8rem 0 0.3rem;
+  color: #e6e3da;
+}
+
+.claude-prose p {
+  margin: 0.6rem 0;
+}
+
+.claude-prose strong {
+  color: #faf9f5;
+  font-weight: 600;
+}
+
+.claude-prose a {
+  color: var(--accent-claude);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.claude-prose ul,
+.claude-prose ol {
+  padding-inline-start: 1.45rem;
+  margin: 0.6rem 0;
+}
+
+.claude-prose ul {
+  list-style-type: disc;
+}
+
+.claude-prose ol {
+  list-style-type: decimal;
+}
+
+.claude-prose li {
+  margin: 0.28rem 0;
+}
+
+.claude-prose blockquote {
+  border-inline-start: 3px solid var(--accent-claude);
+  padding-inline-start: 0.9rem;
+  margin: 0.75rem 0;
+  color: var(--text-secondary);
+}
+
+.claude-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1rem 0;
+}
+
+.claude-prose code:not(pre code) {
+  direction: ltr;
+  unicode-bidi: isolate;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0b097;
+  padding: 0.14rem 0.4rem;
+  border-radius: 0.35rem;
+  font-size: 0.85em;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+.claude-prose pre {
+  direction: ltr;
+  text-align: left;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+  margin: 0.8rem 0;
+  font-size: 0.83rem;
+  line-height: 1.55;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+.claude-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.8rem 0;
+  font-size: 0.88rem;
+}
+
+.claude-prose th,
+.claude-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.75rem;
+}
+
+.claude-prose th {
+  background: rgba(255, 255, 255, 0.05);
+  font-weight: 600;
+  color: #faf9f5;
+}

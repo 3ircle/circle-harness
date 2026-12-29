@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     'chat_module',
     'utils_module',
     'tools_module',
+    'providers_module',
     
 ]
 

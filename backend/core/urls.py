@@ -21,6 +21,7 @@ from django.urls import path, re_path, include
 
 urlpatterns = [
     re_path(r'^chat/?', include('chat_module.urls')),
+    re_path(r'^browser/?', include('providers_module.urls')),
 ]
 
 if settings.DEBUG or os.environ.get("ENABLE_ADMIN", "false").lower() == "true":

@@ -51,7 +51,7 @@ extensions/deepseek/
 3. روی دکمه **Load unpacked** (بارگذاری بسته باز نشده) کلیک کنید.
 4. پوشه زیر را انتخاب کنید:
    ```text
-   C:\Users\3ircle\Documents\projects\circle-harness\extensions\deepseek
+   <path-to-repo>/extensions/deepseek
    ```
 5. اکستنشن با نام **DeepSeek to Localhost Bridge** به مرورگر شما افزوده می‌شود!
 

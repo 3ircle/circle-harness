@@ -1,0 +1,8 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('circleDesktop', {
+  isElectron: true,
+  platform: process.platform,
+  pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+  getConfig: () => ipcRenderer.invoke('app:getConfig'),
+});

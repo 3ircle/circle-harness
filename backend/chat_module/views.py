@@ -5,14 +5,25 @@ import time
 import secrets
 import threading
 from django.shortcuts import render
+from django.http import StreamingHttpResponse
 from rest_framework import generics
+from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 from rest_framework import status
 from .models import ChatSession, ChatMessage
-from .serializers import MessageSerializer, SystemPromptSerializer, ChatSessionSerializer
+from .serializers import (
+    MessageSerializer,
+    SystemPromptSerializer,
+    ChatSessionSerializer,
+    ChatMessageSerializer,
+    AgentRunSerializer,
+    AgentApproveSerializer,
+)
+from .agent_loop import AgentOrchestrator, resolve_workspace_tool_params
 from utils_module.utils import genarate_system_prompt, build_system_prompt, get_default_environment
 from utils_module.worktree import WorktreeManager, validate_git_ref
 from tools_module import ToolRegistry, PermissionMode, PermissionManager
+from tools_module.diff_utils import compute_tool_diff_preview
 from tools_module.parser import parse_tool_calls
 from tools_module.path_utils import resolve_within_workspace
 
@@ -118,22 +129,7 @@ def resolve_tool_params(tool_name: str, params: dict, project_path: str) -> dict
     Ensures file paths and bash cwd strictly resolve INSIDE the session's local project_path.
     Raises ValueError if a path escapes the workspace (via absolute path, '..', or symlink).
     """
-    resolved = dict(params or {})
-    if not project_path:
-        return resolved
-
-    if tool_name == "bash":
-        cwd = resolved.get("cwd")
-        resolved["cwd"] = resolve_within_workspace(cwd or ".", project_path)
-    elif tool_name == "list_dir":
-        p = resolved.get("path", ".")
-        resolved["path"] = resolve_within_workspace(p or ".", project_path)
-    elif tool_name in ("read_file", "write_file", "edit_file"):
-        fp = resolved.get("file_path")
-        if fp:
-            resolved["file_path"] = resolve_within_workspace(fp, project_path)
-
-    return resolved
+    return resolve_workspace_tool_params(tool_name, params, project_path)
 
 
 class MessageView(generics.GenericAPIView):
@@ -238,7 +234,8 @@ class MessageView(generics.GenericAPIView):
                         "tool": tool_name,
                         "params": params,
                         "reason": perm_check["reason"],
-                        "mode": mode
+                        "mode": mode,
+                        "diff_preview": compute_tool_diff_preview(tool_name, params),
                     })
                 elif not perm_check.get("allowed", True):
                     reason = perm_check.get("reason", "Tool execution blocked.")
@@ -367,14 +364,192 @@ class SessionDetailView(generics.GenericAPIView):
             status=status.HTTP_200_OK,
         )
 
+    def delete(self, request, session_id, *args, **kwargs):
+        clean_id = session_id.strip()
+        session = ChatSession.objects.filter(session_id=clean_id).first()
+        if not session:
+            return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        if session.is_worktree_enabled and session.project_path and session.worktree_path:
+            try:
+                mgr = WorktreeManager(
+                    session.project_path,
+                    session.session_id,
+                    base_ref=session.base_ref,
+                    worktree_path=session.worktree_path or None,
+                    branch_name=session.worktree_branch or None,
+                )
+                mgr.discard_worktree(delete_branch=True)
+            except Exception:
+                pass
+
+        session.delete()
+        return Response({"deleted": True, "session_id": clean_id}, status=status.HTTP_200_OK)
+
+
+class SessionMessagesView(generics.GenericAPIView):
+    """
+    Returns ordered message history for a session.
+    GET /chat/sessions/<session_id>/messages/
+    """
+
+    serializer_class = ChatMessageSerializer
+
+    def get(self, request, session_id, *args, **kwargs):
+        clean_id = session_id.strip()
+        session = ChatSession.objects.filter(session_id=clean_id).first()
+        if session:
+            qs = ChatMessage.objects.filter(session=session).order_by("created_at", "id")
+        else:
+            qs = ChatMessage.objects.filter(session_slug=clean_id).order_by("created_at", "id")
+
+        serializer = self.get_serializer(qs, many=True)
+        return Response(
+            {
+                "session_id": clean_id,
+                "count": qs.count(),
+                "messages": serializer.data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ToolListView(generics.GenericAPIView):
+    """
+    Lists all registered tools and their schemas for the desktop UI.
+    GET /chat/tools/
+    """
+
+    def get(self, request, *args, **kwargs):
+        tools = []
+        for name, tool in ToolRegistry.get_all().items():
+            tools.append(
+                {
+                    "name": name,
+                    "description": tool.description,
+                    "category": tool.category.value,
+                    "parameters": tool.parameters,
+                }
+            )
+        return Response({"count": len(tools), "tools": tools}, status=status.HTTP_200_OK)
+
+
+class EventStreamRenderer(BaseRenderer):
+    media_type = "text/event-stream"
+    format = "txt"
+    charset = "utf-8"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        return data
+
+
+def _sse_pack(event_name: str, payload: dict) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+class AgentRunView(generics.GenericAPIView):
+    """
+    Runs the full server-driven multi-step Agent Loop and streams live SSE events
+    (thinking, content, tool_start, tool_result, approval_required, human_action_required, run_complete).
+    POST /chat/agent/run/
+    """
+
+    serializer_class = AgentRunSerializer
+    renderer_classes = [EventStreamRenderer, JSONRenderer]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        orchestrator = AgentOrchestrator(approval_store=PendingApprovalStore)
+
+        def event_stream():
+            for ev_name, ev_data in orchestrator.run_user_turn(
+                session_id=data.get("session_id", ""),
+                user_message=data["message"],
+                provider_name=data.get("provider", "deepseek"),
+                attach_system_prompt=data.get("attach_system_prompt"),
+                new_chat=data.get("new_chat", False),
+                max_steps=data.get("max_steps", 12),
+                timeout=data.get("timeout", 180.0),
+            ):
+                yield _sse_pack(ev_name, ev_data)
+
+        resp = StreamingHttpResponse(event_stream(), content_type="text/event-stream; charset=utf-8")
+        resp["Cache-Control"] = "no-cache"
+        resp["X-Accel-Buffering"] = "no"
+        return resp
+
+
+class AgentApproveView(generics.GenericAPIView):
+    """
+    Applies user approve/deny decisions for pending tool calls and resumes
+    the server-driven streaming Agent Loop.
+    POST /chat/agent/approve/
+    """
+
+    serializer_class = AgentApproveSerializer
+    renderer_classes = [EventStreamRenderer, JSONRenderer]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        orchestrator = AgentOrchestrator(approval_store=PendingApprovalStore)
+
+        def event_stream():
+            for ev_name, ev_data in orchestrator.resume_after_approval(
+                session_id=data.get("session_id", ""),
+                decisions=data["decisions"],
+                executed_so_far=data.get("executed_so_far", []),
+                provider_name=data.get("provider", "deepseek"),
+                max_steps=data.get("max_steps", 12),
+                timeout=data.get("timeout", 180.0),
+            ):
+                yield _sse_pack(ev_name, ev_data)
+
+        resp = StreamingHttpResponse(event_stream(), content_type="text/event-stream; charset=utf-8")
+        resp["Cache-Control"] = "no-cache"
+        resp["X-Accel-Buffering"] = "no"
+        return resp
+
 
 class SessionCreateOrUpdateView(generics.GenericAPIView):
     """
-    Registers or updates a session with its project workspace and permission mode.
-    Generates tailored system prompt with tools documentation and saves to DB.
-    POST /chat/sessions/
+    Lists all sessions (GET /chat/sessions/) or registers/updates a session with its
+    project workspace and permission mode (POST /chat/sessions/).
     """
     serializer_class = ChatSessionSerializer
+
+    def get(self, request, *args, **kwargs):
+        sessions = ChatSession.objects.all().order_by("-updated_at")
+        items = []
+        for s in sessions:
+            first_user = s.messages.filter(role="user").order_by("created_at", "id").first()
+            title = ""
+            if first_user and first_user.message:
+                first_line = first_user.message.strip().splitlines()[0]
+                title = first_line[:60] + ("…" if len(first_line) > 60 else "")
+            items.append(
+                {
+                    "session_id": s.session_id,
+                    "title": title,
+                    "project_path": s.project_path,
+                    "project_name": s.project_name,
+                    "permission_mode": s.permission_mode,
+                    "is_worktree_enabled": s.is_worktree_enabled,
+                    "worktree_path": s.worktree_path,
+                    "worktree_branch": s.worktree_branch,
+                    "base_ref": s.base_ref,
+                    "effective_path": s.effective_path,
+                    "message_count": s.messages.count(),
+                    "created_at": s.created_at.isoformat(),
+                    "updated_at": s.updated_at.isoformat(),
+                }
+            )
+        return Response({"count": len(items), "sessions": items}, status=status.HTTP_200_OK)
 
     def post(self, request, *args, **kwargs):
         data = request.data
@@ -443,15 +618,21 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
         env_os = data.get("os") or defaults["os"]
         env_shell = data.get("shell") or defaults["shell"]
 
-        prompt_params = {
-            "os": env_os,
-            "shell": env_shell,
-            "working_directory": effective_workspace or defaults["working_directory"],
-            "repository": project_name or defaults["repository"],
-            "permission_mode": permission_mode,
-            "has_tools": True,
-        }
-        system_prompt = build_system_prompt(prompt_params)
+        if project_path:
+            prompt_params = {
+                "os": env_os,
+                "shell": env_shell,
+                "working_directory": effective_workspace or defaults["working_directory"],
+                "repository": project_name or defaults["repository"],
+                "permission_mode": permission_mode,
+                "has_tools": True,
+            }
+            system_prompt = build_system_prompt(prompt_params)
+            filename = f"{project_name or 'project'}_system_prompt.md"
+        else:
+            # General / project-free chat session: no workspace tools prompt attached
+            system_prompt = ""
+            filename = ""
 
         session, created = ChatSession.objects.update_or_create(
             session_id=session_id,
@@ -469,9 +650,9 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
             },
         )
 
-        filename = f"{project_name or 'project'}_system_prompt.md"
+        filename = f"{project_name or 'project'}_system_prompt.md" if project_path else ""
 
-        print(f"[ChatSession] {'Created' if created else 'Updated'} session '{session_id}' for project '{project_name}' (Mode: {permission_mode} | Worktree: {is_worktree_enabled})")
+        print(f"[ChatSession] {'Created' if created else 'Updated'} session '{session_id}' for project '{project_name or 'General Chat'}' (Mode: {permission_mode} | Worktree: {is_worktree_enabled})")
 
         return Response(
             {
@@ -634,6 +815,127 @@ class ToolExecuteView(generics.GenericAPIView):
             "output": first_output,
             "chat_reply": full_chat_reply
         }, status=http_status)
+
+
+class WorkspaceDiffView(generics.GenericAPIView):
+    """
+    Returns structured Git changes & per-file unified diffs for ANY session workspace
+    (works for both standard Git repositories AND isolated Git worktrees).
+    GET /chat/sessions/<session_id>/diff/
+    """
+
+    def get(self, request, session_id, *args, **kwargs):
+        import subprocess
+
+        session = ChatSession.objects.filter(session_id=session_id.strip()).first()
+        if not session:
+            return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        target_dir = session.effective_path
+        if not target_dir or not os.path.isdir(target_dir):
+            return Response(
+                {
+                    "is_git": False,
+                    "has_workspace": bool(target_dir),
+                    "branch": "",
+                    "files": [],
+                    "full_diff": "",
+                    "stat": "",
+                    "is_worktree_enabled": session.is_worktree_enabled,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        def _git(args):
+            return subprocess.run(
+                ["git", "-c", "core.quotepath=false"] + args,
+                cwd=target_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+        chk = _git(["rev-parse", "--is-inside-work-tree"])
+        if chk.returncode != 0 or chk.stdout.strip() != "true":
+            return Response(
+                {
+                    "is_git": False,
+                    "has_workspace": True,
+                    "workspace_path": target_dir,
+                    "branch": "",
+                    "files": [],
+                    "full_diff": "",
+                    "stat": "",
+                    "is_worktree_enabled": session.is_worktree_enabled,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        branch = _git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+        files = []
+        all_diffs = []
+
+        # If worktree is enabled, compare against base_ref to include committed + uncommitted worktree changes
+        if session.is_worktree_enabled and session.base_ref:
+            base_ref = session.base_ref
+            # Changed tracked files relative to base_ref
+            ns = _git(["diff", "--name-status", base_ref, "--"])
+            for line in ns.stdout.splitlines():
+                parts = line.split("\t", 1)
+                if len(parts) == 2:
+                    st_code, rel_path = parts[0].strip(), parts[1].strip()
+                    f_diff = _git(["diff", base_ref, "--", rel_path]).stdout.strip()
+                    files.append({"path": rel_path, "status": st_code, "diff": f_diff})
+                    if f_diff:
+                        all_diffs.append(f_diff)
+            stat_out = _git(["diff", "--stat", base_ref, "--"]).stdout.strip()
+        else:
+            # Standard Git repo: unstaged + staged changes vs HEAD (or index if no commits yet)
+            has_head = _git(["rev-parse", "--verify", "HEAD"]).returncode == 0
+            diff_target = ["HEAD", "--"] if has_head else ["--"]
+            ns = _git(["diff", "--name-status"] + diff_target)
+            for line in ns.stdout.splitlines():
+                parts = line.split("\t", 1)
+                if len(parts) == 2:
+                    st_code, rel_path = parts[0].strip(), parts[1].strip()
+                    f_diff = _git(["diff"] + diff_target + [rel_path]).stdout.strip()
+                    files.append({"path": rel_path, "status": st_code, "diff": f_diff})
+                    if f_diff:
+                        all_diffs.append(f_diff)
+            stat_out = _git(["diff", "--stat"] + diff_target).stdout.strip()
+
+        # Also include untracked files (excluding .circle/)
+        seen_paths = {f["path"] for f in files}
+        st_porcelain = _git(["status", "--porcelain", "-uall"])
+        for line in st_porcelain.stdout.splitlines():
+            if line.startswith("?? "):
+                rel_path = line[3:].strip().strip('"')
+                if not rel_path or rel_path.startswith(".circle/") or rel_path in seen_paths:
+                    continue
+                full_p = os.path.join(target_dir, rel_path)
+                if os.path.isdir(full_p):
+                    continue
+                nd = _git(["diff", "--no-index", "--", "/dev/null", rel_path]).stdout.strip()
+                files.append({"path": rel_path, "status": "?", "diff": nd})
+                if nd:
+                    all_diffs.append(nd)
+
+        return Response(
+            {
+                "is_git": True,
+                "has_workspace": True,
+                "workspace_path": target_dir,
+                "branch": branch,
+                "is_worktree_enabled": session.is_worktree_enabled,
+                "worktree_branch": session.worktree_branch,
+                "file_count": len(files),
+                "files": files,
+                "stat": stat_out,
+                "full_diff": "\n\n".join(all_diffs),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class WorktreeStatusView(generics.GenericAPIView):
