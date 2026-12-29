@@ -37,9 +37,17 @@ class BashTool(BaseTool):
         }
     }
 
+    MAX_TIMEOUT = 300
+    MAX_OUTPUT_CHARS = 256 * 1024  # 256 KB cap
+
     def execute(self, command: str, timeout: int = 60, cwd: str = None) -> ToolResult:
         if not command or not command.strip():
             return ToolResult(success=False, error="Command cannot be empty.")
+
+        try:
+            safe_timeout = max(1, min(int(timeout if timeout is not None else 60), self.MAX_TIMEOUT))
+        except (TypeError, ValueError):
+            safe_timeout = 60
 
         try:
             process = subprocess.Popen(
@@ -52,7 +60,7 @@ class BashTool(BaseTool):
                 errors="replace",
                 cwd=cwd
             )
-            stdout, stderr = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(timeout=safe_timeout)
             exit_code = process.returncode
 
             output = ""
@@ -65,18 +73,27 @@ class BashTool(BaseTool):
 
             if not output:
                 output = "(Command executed successfully with no output)"
+            elif len(output) > self.MAX_OUTPUT_CHARS:
+                output = output[:self.MAX_OUTPUT_CHARS] + "\n... (output truncated)"
+
+            if stderr and len(stderr) > self.MAX_OUTPUT_CHARS:
+                stderr = stderr[:self.MAX_OUTPUT_CHARS] + "\n... (stderr truncated)"
 
             return ToolResult(
                 success=(exit_code == 0),
                 output=output,
-                error=stderr if exit_code != 0 else None,
+                error=(stderr or f"Command exited with code {exit_code}") if exit_code != 0 else None,
                 metadata={"exit_code": exit_code, "command": command}
             )
         except subprocess.TimeoutExpired:
             process.kill()
+            try:
+                process.communicate(timeout=5)
+            except Exception:
+                pass
             return ToolResult(
                 success=False,
-                error=f"Command timed out after {timeout} seconds: '{command}'"
+                error=f"Command timed out after {safe_timeout} seconds: '{command}'"
             )
         except Exception as e:
             return ToolResult(success=False, error=f"Command execution error: {str(e)}")

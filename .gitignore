@@ -18,6 +18,8 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 media/
+.circle_secret_key
+.circle/
 
 # OS artifacts
 .DS_Store

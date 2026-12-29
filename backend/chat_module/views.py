@@ -1,6 +1,9 @@
 import os
 import sys
 import json
+import time
+import secrets
+import threading
 from django.shortcuts import render
 from rest_framework import generics
 from rest_framework.response import Response
@@ -8,9 +11,54 @@ from rest_framework import status
 from .models import ChatSession, ChatMessage
 from .serializers import MessageSerializer, SystemPromptSerializer, ChatSessionSerializer
 from utils_module.utils import genarate_system_prompt, build_system_prompt, get_default_environment
-from utils_module.worktree import WorktreeManager
+from utils_module.worktree import WorktreeManager, validate_git_ref
 from tools_module import ToolRegistry, PermissionMode, PermissionManager
 from tools_module.parser import parse_tool_calls
+from tools_module.path_utils import resolve_within_workspace
+
+
+class PendingApprovalStore:
+    """
+    In-memory store for single-use, short-lived server-issued tool approval tickets.
+    Prevents ToolExecuteView from blindly executing arbitrary unapproved tool calls.
+    """
+    TTL_SECONDS = 600
+    _lock = threading.Lock()
+    _items = {}
+
+    @classmethod
+    def _prune_locked(cls):
+        now = time.time()
+        expired = [k for k, v in cls._items.items() if now - v["created_at"] > cls.TTL_SECONDS]
+        for k in expired:
+            cls._items.pop(k, None)
+
+    @classmethod
+    def create(cls, session_id: str, tool: str, params: dict, project_path: str) -> str:
+        token = secrets.token_urlsafe(24)
+        with cls._lock:
+            cls._prune_locked()
+            cls._items[token] = {
+                "session_id": session_id or "",
+                "tool": tool,
+                "params": dict(params or {}),
+                "project_path": project_path or "",
+                "created_at": time.time(),
+            }
+        return token
+
+    @classmethod
+    def consume(cls, token: str, session_id: str = ""):
+        if not token or not isinstance(token, str):
+            return None
+        with cls._lock:
+            cls._prune_locked()
+            entry = cls._items.pop(token, None)
+        if not entry:
+            return None
+        if entry["session_id"] and session_id and entry["session_id"] != session_id:
+            return None
+        return entry
 
 # Ensure stdout handles UTF-8 / Persian unicode safely across Windows terminals
 try:
@@ -20,10 +68,17 @@ except Exception:
     pass
 
 
+def _safe_permission_mode(mode_val: str) -> PermissionMode:
+    try:
+        return PermissionMode(mode_val)
+    except ValueError:
+        return PermissionMode.MANUAL
+
+
 def resolve_session_and_project_path(session_id: str, client_project_path: str = ""):
     """
-    Finds ChatSession by session_id, or auto-binds new DeepSeek UUID to the most recent session,
-    or falls back to client_project_path / the latest configured workspace.
+    Finds ChatSession by session_id, or auto-binds new DeepSeek UUID to a temporary placeholder
+    session (session_*). Fails closed to 'manual' mode when no session is found.
     Returns (chat_session, effective_path, permission_mode).
     When worktree isolation is active, effective_path points to the isolated worktree directory.
     """
@@ -32,19 +87,19 @@ def resolve_session_and_project_path(session_id: str, client_project_path: str =
         chat_session = ChatSession.objects.filter(session_id=session_id).first()
 
     if not chat_session:
-        # Check if there is a recent session
+        # Only auto-bind a real DeepSeek UUID to a temporary placeholder session (session_*),
+        # never overwrite an already-bound real session's UUID or an existing project_path!
         recent = ChatSession.objects.exclude(project_path="").order_by("-updated_at").first()
         if recent:
-            if session_id and not session_id.startswith("session_"):
-                # Auto-bind this new real DeepSeek UUID to the existing session!
+            if session_id and not session_id.startswith("session_") and recent.session_id.startswith("session_"):
                 recent.session_id = session_id
-                if client_project_path:
+                if not recent.project_path and client_project_path:
                     recent.project_path = client_project_path
                     recent.project_name = os.path.basename(os.path.normpath(client_project_path)) or recent.project_name
                 recent.save()
                 chat_session = recent
                 print(f"🔗 [Auto-Bound Session] Linked DeepSeek UUID '{session_id}' -> Project '{recent.project_name}' ({recent.project_path})")
-            else:
+            elif not session_id or session_id.startswith("session_"):
                 chat_session = recent
 
     effective_path = ""
@@ -52,36 +107,31 @@ def resolve_session_and_project_path(session_id: str, client_project_path: str =
         effective_path = chat_session.effective_path
     elif client_project_path:
         effective_path = client_project_path
-    else:
-        last = ChatSession.objects.exclude(project_path="").order_by("-updated_at").first()
-        if last:
-            effective_path = last.effective_path
 
-    mode = chat_session.permission_mode if chat_session else "bypass_permissions"
+    # Fail-closed: unknown sessions default to 'manual' (require approval) instead of 'bypass_permissions'
+    mode = chat_session.permission_mode if chat_session else PermissionMode.MANUAL.value
     return chat_session, effective_path, mode
 
 
 def resolve_tool_params(tool_name: str, params: dict, project_path: str) -> dict:
     """
-    Ensures file paths and bash cwd strictly resolve against the session's local project_path.
+    Ensures file paths and bash cwd strictly resolve INSIDE the session's local project_path.
+    Raises ValueError if a path escapes the workspace (via absolute path, '..', or symlink).
     """
     resolved = dict(params or {})
     if not project_path:
         return resolved
 
     if tool_name == "bash":
-        if "cwd" not in resolved or not resolved["cwd"] or resolved["cwd"] == ".":
-            resolved["cwd"] = project_path
+        cwd = resolved.get("cwd")
+        resolved["cwd"] = resolve_within_workspace(cwd or ".", project_path)
     elif tool_name == "list_dir":
         p = resolved.get("path", ".")
-        if not p or p == ".":
-            resolved["path"] = project_path
-        elif not os.path.isabs(p):
-            resolved["path"] = os.path.normpath(os.path.join(project_path, p))
+        resolved["path"] = resolve_within_workspace(p or ".", project_path)
     elif tool_name in ("read_file", "write_file", "edit_file"):
         fp = resolved.get("file_path")
-        if fp and not os.path.isabs(fp):
-            resolved["file_path"] = os.path.normpath(os.path.join(project_path, fp))
+        if fp:
+            resolved["file_path"] = resolve_within_workspace(fp, project_path)
 
     return resolved
 
@@ -90,6 +140,10 @@ class MessageView(generics.GenericAPIView):
     serializer_class = MessageSerializer
 
     def post(self, request, *args, **kwargs):
+        # Handle lightweight health/connection ping without polluting ChatMessage DB
+        if request.data.get("ping"):
+            return Response({"status": "ok", "pong": True}, status=status.HTTP_200_OK)
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -121,8 +175,8 @@ class MessageView(generics.GenericAPIView):
         print(f"\n💬 [Message Content]:\n{message_text}")
         print("=" * 70 + "\n")
 
-        # Parse potential tool calls from message
-        tool_calls = parse_tool_calls(message_text)
+        # Parse potential tool calls ONLY from assistant messages
+        tool_calls = parse_tool_calls(message_text) if role == "assistant" else []
         tool_execution_info = None
 
         if tool_calls:
@@ -135,7 +189,23 @@ class MessageView(generics.GenericAPIView):
             for idx, tc in enumerate(tool_calls):
                 tool_name = tc.get("tool", "")
                 raw_params = tc.get("params", {})
-                params = resolve_tool_params(tool_name, raw_params, project_path)
+
+                try:
+                    params = resolve_tool_params(tool_name, raw_params, project_path)
+                except ValueError as path_err:
+                    err_msg = str(path_err)
+                    print(f"🚫 [Path Blocked #{idx+1}] '{tool_name}': {err_msg}")
+                    reply_block = {
+                        "tool_result": {
+                            "tool": tool_name,
+                            "success": False,
+                            "output": None,
+                            "error": err_msg
+                        }
+                    }
+                    executed_items.append({"tool": tool_name, "params": raw_params, "result": reply_block["tool_result"]})
+                    chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
+                    continue
 
                 tool_obj = ToolRegistry.get(tool_name) if ToolRegistry else None
                 if not tool_obj:
@@ -152,12 +222,19 @@ class MessageView(generics.GenericAPIView):
                     chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
                     continue
 
-                perm_check = PermissionManager.check_permission(tool_obj.category, PermissionMode(mode))
+                perm_check = PermissionManager.check_permission(tool_obj.category, _safe_permission_mode(mode))
 
                 if perm_check.get("requires_approval"):
                     print(f"⚠️ [Tool Requires Approval #{idx+1}] '{tool_name}' in '{mode}' mode: {perm_check['reason']}")
+                    approval_id = PendingApprovalStore.create(
+                        session_id=session_id,
+                        tool=tool_name,
+                        params=params,
+                        project_path=project_path,
+                    )
                     approval_items.append({
                         "index": idx,
+                        "approval_id": approval_id,
                         "tool": tool_name,
                         "params": params,
                         "reason": perm_check["reason"],
@@ -188,7 +265,7 @@ class MessageView(generics.GenericAPIView):
                             "error": exec_res.error
                         }
                     }
-                    executed_items.append({"tool": tool_name, "params": params, "result": exec_res.to_dict()})
+                    executed_items.append({"tool": tool_name, "params": params, "result": reply_block["tool_result"]})
                     chat_reply_blocks.append(f"```json\n{json.dumps(reply_block, indent=2, ensure_ascii=False)}\n```")
                     print(f"✅ [Tool Result #{idx+1}] '{tool_name}' Success: {exec_res.success} | Output length: {len(str(exec_res.output))}")
 
@@ -206,11 +283,13 @@ class MessageView(generics.GenericAPIView):
                 }
             else:
                 full_chat_reply = "\n\n".join(chat_reply_blocks)
+                tool_names = [tc.get("tool") for tc in tool_calls]
                 tool_execution_info = {
                     "has_tool_call": True,
                     "action": "executed",
                     "count": len(tool_calls),
-                    "tools": [tc.get("tool") for tc in tool_calls],
+                    "tool": ", ".join(tool_names),
+                    "tools": tool_names,
                     "results": executed_items,
                     "chat_reply": full_chat_reply
                 }
@@ -230,6 +309,10 @@ class SystemPrompt(generics.GenericAPIView):
     serializer_class = SystemPromptSerializer
 
     def post(self, request, *args, **kwargs):
+        # Handle lightweight health/connection ping without polluting ChatMessage DB
+        if request.data.get("ping"):
+            return Response({"status": "ok", "pong": True}, status=status.HTTP_200_OK)
+
         serializer = self.get_serializer(data=request.data)
         if serializer.is_valid():
             result = genarate_system_prompt(serializer.validated_data)
@@ -305,15 +388,34 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
 
         project_path = data.get("project_path", "").strip()
         project_name = data.get("project_name", "").strip()
-        permission_mode = data.get("permission_mode", "bypass_permissions").strip()
-        is_worktree_enabled = bool(data.get("is_worktree_enabled", False))
-        base_ref = data.get("base_ref", "HEAD").strip() or "HEAD"
+        permission_mode = _safe_permission_mode(data.get("permission_mode", "bypass_permissions").strip()).value
+        existing_session = ChatSession.objects.filter(session_id=session_id).first()
 
-        worktree_path = ""
-        worktree_branch = ""
+        # Preserve existing worktree state if caller omitted is_worktree_enabled on update
+        if "is_worktree_enabled" in data:
+            is_worktree_enabled = bool(data.get("is_worktree_enabled", False))
+        elif existing_session:
+            is_worktree_enabled = existing_session.is_worktree_enabled
+        else:
+            is_worktree_enabled = False
+
+        base_ref_raw = (data.get("base_ref") or (existing_session.base_ref if existing_session else "HEAD")).strip() or "HEAD"
+        try:
+            base_ref = validate_git_ref(base_ref_raw, "base_ref")
+        except ValueError as ref_err:
+            return Response({"error": str(ref_err)}, status=status.HTTP_400_BAD_REQUEST)
+
+        worktree_path = existing_session.worktree_path if (existing_session and is_worktree_enabled) else ""
+        worktree_branch = existing_session.worktree_branch if (existing_session and is_worktree_enabled) else ""
 
         if is_worktree_enabled and project_path:
-            wt_mgr = WorktreeManager(project_path, session_id, base_ref=base_ref)
+            wt_mgr = WorktreeManager(
+                project_path,
+                session_id,
+                base_ref=base_ref,
+                worktree_path=worktree_path or None,
+                branch_name=worktree_branch or None,
+            )
             if wt_mgr.is_git_repo():
                 wt_res = wt_mgr.create_worktree()
                 if wt_res.get("success"):
@@ -323,9 +425,13 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
                 else:
                     print(f"⚠️ [Worktree Creation Failed]: {wt_res.get('error')}")
                     is_worktree_enabled = False
+                    worktree_path = ""
+                    worktree_branch = ""
             else:
                 print(f"ℹ️ [Worktree Skipped] Path '{project_path}' is not a Git repo. Standard workspace mode used.")
                 is_worktree_enabled = False
+                worktree_path = ""
+                worktree_branch = ""
 
         if not project_name and project_path:
             clean_path = os.path.normpath(project_path)
@@ -394,7 +500,16 @@ class SessionModeUpdateView(generics.GenericAPIView):
     """
 
     def post(self, request, session_id, *args, **kwargs):
-        mode = request.data.get("mode", "bypass_permissions")
+        raw_mode = request.data.get("mode", "bypass_permissions")
+        try:
+            mode = PermissionMode(raw_mode).value
+        except ValueError:
+            valid_modes = [m.value for m in PermissionMode]
+            return Response(
+                {"error": f"Invalid permission mode '{raw_mode}'. Valid modes: {valid_modes}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         session = ChatSession.objects.filter(session_id=session_id.strip()).first()
 
         if not session:
@@ -402,12 +517,12 @@ class SessionModeUpdateView(generics.GenericAPIView):
 
         session.permission_mode = mode
 
-        # Rebuild prompt with new mode
+        # Rebuild prompt with new mode and effective workspace path (worktree if active)
         defaults = get_default_environment()
         prompt_params = {
             "os": session.os or defaults["os"],
             "shell": session.shell or defaults["shell"],
-            "working_directory": session.project_path or defaults["working_directory"],
+            "working_directory": session.effective_path or defaults["working_directory"],
             "repository": session.project_name or defaults["repository"],
             "permission_mode": mode,
             "has_tools": True,
@@ -430,11 +545,11 @@ class SessionModeUpdateView(generics.GenericAPIView):
 
 class ToolExecuteView(generics.GenericAPIView):
     """
-    Executes one or multiple tools on the host under the session's permission mode and project workspace.
+    Executes one or multiple user-approved tools on the host using server-issued single-use
+    approval tickets (approval_id). Prevents unapproved direct RCE bypassing permission modes.
     POST /chat/tools/execute/
     Payload:
-      Single:   { "tool": "...", "params": {...}, "session_id": "...", "project_path": "..." }
-      Multiple: { "tools": [ {"tool": "...", "params": {...}}, ... ], "session_id": "...", "project_path": "..." }
+      { "tools": [ {"approval_id": "...", "tool": "...", "params": {...}}, ... ], "session_id": "..." }
     """
 
     def post(self, request, *args, **kwargs):
@@ -444,25 +559,58 @@ class ToolExecuteView(generics.GenericAPIView):
 
         raw_tools = request.data.get("tools")
         if not raw_tools:
+            single_approval_id = request.data.get("approval_id")
             single_tool = request.data.get("tool")
             single_params = request.data.get("params", {})
-            if single_tool:
-                raw_tools = [{"tool": single_tool, "params": single_params}]
+            if single_approval_id or single_tool:
+                raw_tools = [{"approval_id": single_approval_id, "tool": single_tool, "params": single_params}]
             else:
                 raw_tools = []
+
+        if not raw_tools:
+            return Response({"success": False, "error": "No tools provided for execution."}, status=status.HTTP_400_BAD_REQUEST)
 
         results = []
         chat_reply_blocks = []
 
         for item in raw_tools:
-            t_name = item.get("tool", "")
-            r_params = item.get("params", {})
-            params = resolve_tool_params(t_name, r_params, project_path)
+            approval_id = item.get("approval_id")
+            approved = PendingApprovalStore.consume(approval_id, session_id=session_id)
+            if not approved:
+                t_name = item.get("tool", "unknown")
+                err_msg = "Forbidden: missing, expired, or invalid approval_id."
+                reply_dict = {
+                    "tool_result": {
+                        "tool": t_name,
+                        "success": False,
+                        "output": None,
+                        "error": err_msg,
+                    }
+                }
+                results.append({"tool": t_name, "params": {}, "result": reply_dict["tool_result"]})
+                chat_reply_blocks.append(f"```json\n{json.dumps(reply_dict, indent=2, ensure_ascii=False)}\n```")
+                continue
 
-            print(f"⚡ [Manual Execution Approved] Tool: '{t_name}' | Project: '{project_path}' | Params: {params}")
+            # Execute ONLY the server-stored tool and workspace-confined params from the approval ticket
+            t_name = approved["tool"]
+            target_workspace = approved["project_path"] or project_path
+            try:
+                params = resolve_tool_params(t_name, approved["params"], target_workspace)
+            except ValueError as path_err:
+                reply_dict = {
+                    "tool_result": {
+                        "tool": t_name,
+                        "success": False,
+                        "output": None,
+                        "error": str(path_err),
+                    }
+                }
+                results.append({"tool": t_name, "params": {}, "result": reply_dict["tool_result"]})
+                chat_reply_blocks.append(f"```json\n{json.dumps(reply_dict, indent=2, ensure_ascii=False)}\n```")
+                continue
+
+            print(f"⚡ [Manual Execution Approved] Tool: '{t_name}' | Project: '{target_workspace}' | Params: {params}")
             exec_res = ToolRegistry.execute_tool(t_name, params, mode=mode, bypass_approval=True)
-            results.append({"tool": t_name, "params": params, "result": exec_res.to_dict()})
-
             reply_dict = {
                 "tool_result": {
                     "tool": t_name,
@@ -471,18 +619,21 @@ class ToolExecuteView(generics.GenericAPIView):
                     "error": exec_res.error
                 }
             }
+            results.append({"tool": t_name, "params": params, "result": reply_dict["tool_result"]})
             chat_reply_blocks.append(f"```json\n{json.dumps(reply_dict, indent=2, ensure_ascii=False)}\n```")
 
         full_chat_reply = "\n\n".join(chat_reply_blocks)
         first_output = results[0]["result"]["output"] if results else ""
-        first_success = results[0]["result"]["success"] if results else True
+        first_success = all(r["result"]["success"] for r in results) if results else False
+
+        http_status = status.HTTP_200_OK if first_success or any(r["result"]["error"] != "Forbidden: missing, expired, or invalid approval_id." for r in results) else status.HTTP_403_FORBIDDEN
 
         return Response({
             "success": first_success,
             "results": results,
             "output": first_output,
             "chat_reply": full_chat_reply
-        }, status=status.HTTP_200_OK)
+        }, status=http_status)
 
 
 class WorktreeStatusView(generics.GenericAPIView):
@@ -504,7 +655,13 @@ class WorktreeStatusView(generics.GenericAPIView):
                 "effective_path": session.effective_path
             }, status=status.HTTP_200_OK)
 
-        mgr = WorktreeManager(session.project_path, session.session_id, base_ref=session.base_ref)
+        mgr = WorktreeManager(
+            session.project_path,
+            session.session_id,
+            base_ref=session.base_ref,
+            worktree_path=session.worktree_path or None,
+            branch_name=session.worktree_branch or None,
+        )
         status_data = mgr.get_status()
         status_data["session_id"] = session.session_id
         status_data["is_worktree_enabled"] = session.is_worktree_enabled
@@ -531,7 +688,13 @@ class WorktreeDiffView(generics.GenericAPIView):
                 "error": "Worktree is not enabled for this session."
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        mgr = WorktreeManager(session.project_path, session.session_id, base_ref=session.base_ref)
+        mgr = WorktreeManager(
+            session.project_path,
+            session.session_id,
+            base_ref=session.base_ref,
+            worktree_path=session.worktree_path or None,
+            branch_name=session.worktree_branch or None,
+        )
         diff_data = mgr.get_diff()
         return Response(diff_data, status=status.HTTP_200_OK)
 
@@ -559,12 +722,21 @@ class WorktreeMergeView(generics.GenericAPIView):
         commit_message = request.data.get("commit_message")
         target_branch = request.data.get("target_branch")
 
-        mgr = WorktreeManager(session.project_path, session.session_id, base_ref=session.base_ref)
-        merge_res = mgr.merge_worktree(
-            strategy=strategy,
-            commit_message=commit_message,
-            target_branch=target_branch
-        )
+        try:
+            mgr = WorktreeManager(
+                session.project_path,
+                session.session_id,
+                base_ref=session.base_ref,
+                worktree_path=session.worktree_path or None,
+                branch_name=session.worktree_branch or None,
+            )
+            merge_res = mgr.merge_worktree(
+                strategy=strategy,
+                commit_message=commit_message,
+                target_branch=target_branch
+            )
+        except ValueError as val_err:
+            return Response({"success": False, "error": str(val_err)}, status=status.HTTP_400_BAD_REQUEST)
 
         if merge_res.get("success"):
             # Update session state: worktree merged and cleaned up
@@ -589,7 +761,13 @@ class WorktreeDiscardView(generics.GenericAPIView):
             return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
 
         if session.project_path:
-            mgr = WorktreeManager(session.project_path, session.session_id, base_ref=session.base_ref)
+            mgr = WorktreeManager(
+                session.project_path,
+                session.session_id,
+                base_ref=session.base_ref,
+                worktree_path=session.worktree_path or None,
+                branch_name=session.worktree_branch or None,
+            )
             discard_res = mgr.discard_worktree(delete_branch=True)
         else:
             discard_res = {"success": True, "message": "No project path associated with session."}

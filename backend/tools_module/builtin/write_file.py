@@ -34,6 +34,12 @@ class WriteFileTool(BaseTool):
     }
 
     def execute(self, file_path: str, content: str) -> ToolResult:
+        if not file_path or not str(file_path).strip():
+            return ToolResult(success=False, error="File path cannot be empty.")
+
+        if os.path.isdir(file_path):
+            return ToolResult(success=False, error=f"Path is a directory, not a file: '{file_path}'")
+
         try:
             parent_dir = os.path.dirname(file_path)
             if parent_dir and not os.path.exists(parent_dir):

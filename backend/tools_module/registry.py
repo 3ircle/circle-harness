@@ -74,7 +74,7 @@ class ToolRegistry:
         cls,
         name: str,
         params: dict,
-        mode: str = PermissionMode.BYPASS_PERMISSIONS.value,
+        mode: str = PermissionMode.MANUAL.value,
         bypass_approval: bool = False
     ) -> ToolResult:
         """
@@ -88,9 +88,16 @@ class ToolRegistry:
                 error=f"Tool '{name}' is not registered in ToolRegistry. Available tools: {cls.list_tool_names()}"
             )
 
+        params = params if isinstance(params, dict) else {}
+
         if not bypass_approval:
             # Check permissions
-            perm_check = PermissionManager.check_permission(tool.category, PermissionMode(mode))
+            try:
+                perm_mode = PermissionMode(mode)
+            except ValueError:
+                perm_mode = PermissionMode.MANUAL
+
+            perm_check = PermissionManager.check_permission(tool.category, perm_mode)
             if not perm_check["allowed"]:
                 return ToolResult(
                     success=False,

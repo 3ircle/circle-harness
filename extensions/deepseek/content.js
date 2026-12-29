@@ -48,25 +48,59 @@
     return window.__DEEPSEEK_SESSION_ID__;
   }
 
+  // Helper to apply session state returned from backend to local UI
+  function applySessionFromBackend(session) {
+    if (!session) return;
+    if (session.project_path) lastConfiguredProjectPath = session.project_path;
+    if (session.project_name) lastConfiguredProjectName = session.project_name;
+    if (session.permission_mode && MODE_METADATA[session.permission_mode]) {
+      activePermissionMode = session.permission_mode;
+      chrome.storage.local.set({ permissionMode: activePermissionMode });
+      updateModePillUI();
+    }
+    currentWorktreeState = {
+      enabled: Boolean(session.is_worktree_enabled),
+      path: session.worktree_path || '',
+      branch: session.worktree_branch || '',
+      baseRef: session.base_ref || 'HEAD'
+    };
+    updateWorktreeUI();
+    injectHeaderStatusBar();
+  }
+
   // Keep backend updated when DeepSeek navigates from '/' to '/a/chat/s/<uuid>'
+  // or restores existing session state when switching to an existing chat
   function syncSessionWithCurrentUrl() {
     const urlMatch = window.location.pathname.match(/\/a\/chat\/s\/([a-zA-Z0-9_\-]+)/);
     if (urlMatch && urlMatch[1]) {
       const realUUID = urlMatch[1];
       if (realUUID !== lastRegisteredUUID) {
         lastRegisteredUUID = realUUID;
-        if (lastConfiguredProjectPath) {
-          console.log('[DeepSeek Bridge] URL updated to official UUID. Auto-syncing workspace with backend:', realUUID);
-          chrome.runtime.sendMessage({
-            action: 'CREATE_SESSION',
-            sessionData: {
-              session_id: realUUID,
-              project_path: lastConfiguredProjectPath,
-              project_name: lastConfiguredProjectName || '',
-              permission_mode: activePermissionMode
-            }
-          });
-        }
+        lastObservedLength = 0;
+        isCurrentlyStreaming = false;
+
+        chrome.runtime.sendMessage({ action: 'CHECK_SESSION', sessionId: realUUID }, (res) => {
+          if (res && res.exists && res.session) {
+            console.log('[DeepSeek Bridge] Restored existing session from backend:', realUUID);
+            applySessionFromBackend(res.session);
+          } else if (lastConfiguredProjectPath) {
+            console.log('[DeepSeek Bridge] URL updated to new UUID. Auto-syncing workspace with backend:', realUUID);
+            chrome.runtime.sendMessage({
+              action: 'CREATE_SESSION',
+              sessionData: {
+                session_id: realUUID,
+                project_path: lastConfiguredProjectPath,
+                project_name: lastConfiguredProjectName || '',
+                permission_mode: activePermissionMode,
+                is_worktree_enabled: currentWorktreeState.enabled
+              }
+            }, (created) => {
+              if (created && created.success) {
+                applySessionFromBackend(created);
+              }
+            });
+          }
+        });
       }
     }
   }
@@ -206,7 +240,13 @@
   }
 
   // 5. Open Project Setup Modal Dialog for new sessions
+  let activeModalSessionId = null;
+  let activeModalOnConfirmed = null;
+
   function openProjectSetupModal(sessionId, onConfirmed) {
+    activeModalSessionId = sessionId;
+    activeModalOnConfirmed = onConfirmed;
+
     let overlay = document.getElementById('ds-bridge-modal-overlay');
     if (!overlay) {
       overlay = document.createElement('div');
@@ -287,7 +327,10 @@
           const firstPath = files[0].webkitRelativePath || '';
           const folderName = firstPath.split('/')[0] || 'project';
           nameInput.value = folderName;
-          pathInput.value = `C:\\Users\\3ircle\\Documents\\projects\\${folderName}`;
+          const baseDir = lastConfiguredProjectPath
+            ? lastConfiguredProjectPath.replace(/[\\/][^\\/]+$/, '')
+            : '';
+          pathInput.value = baseDir ? `${baseDir}\\${folderName}` : folderName;
           showToast(`پوشه "${folderName}" انتخاب شد`);
         }
       });
@@ -308,7 +351,7 @@
         const isWorktreeChecked = document.getElementById('ds-modal-worktree-toggle')?.checked ?? true;
 
         const sessionPayload = {
-          session_id: sessionId,
+          session_id: activeModalSessionId || getCurrentSessionId(),
           project_path: projectPath,
           project_name: projectName,
           permission_mode: activePermissionMode,
@@ -333,9 +376,10 @@
               lastProjectName: projectName
             });
             updateWorktreeUI();
+            injectHeaderStatusBar();
             closeModal();
-            if (typeof onConfirmed === 'function') {
-              onConfirmed(res);
+            if (typeof activeModalOnConfirmed === 'function') {
+              activeModalOnConfirmed(res);
             }
           } else {
             const err = (res && res.error) || 'خطا در ثبت سشن در سرور';
@@ -348,8 +392,8 @@
     overlay.classList.add('open');
     const pathInput = document.getElementById('ds-modal-project-path');
     const nameInput = document.getElementById('ds-modal-project-name');
-    if (pathInput) pathInput.value = '';
-    if (nameInput) nameInput.value = '';
+    if (pathInput) pathInput.value = lastConfiguredProjectPath || '';
+    if (nameInput) nameInput.value = lastConfiguredProjectName || '';
   }
 
   // 6. Handle Auto-Send toggle activation (Checks session existence first!)
@@ -363,8 +407,9 @@
 
     chrome.runtime.sendMessage({ action: 'CHECK_SESSION', sessionId }, (res) => {
       if (res && res.exists) {
-        // Session already saved in DB! Do nothing ("که هیچی"), just enable auto-send
+        // Session already saved in DB! Restore its state and enable auto-send
         console.log('[DeepSeek Bridge] Session already exists in DB:', res.session);
+        applySessionFromBackend(res.session);
         setLocalAutoSend(true);
         const projectName = res.session?.project_name || 'ثبت‌شده';
         showToast(`✓ ارسال خودکار فعال شد (پروژه: ${projectName})`, 'success');
@@ -442,7 +487,9 @@
 
     // Case 1: Tool was automatically executed by backend (bypass_permissions / safe read)
     if (toolExec.action === 'executed') {
-      const toolName = toolExec.tool || 'unknown';
+      const toolName = (Array.isArray(toolExec.tools) && toolExec.tools.length > 0)
+        ? toolExec.tools.join(', ')
+        : (toolExec.tool || 'unknown');
       console.log('[DeepSeek Bridge] Tool executed automatically:', toolName);
       showToast(`⚡ ابزار "${toolName}" اجرا شد و پاسخ به چت ارسال می‌شود...`, 'success', 3000);
 
@@ -521,14 +568,14 @@
       <div class="ds-bridge-tool-header">
         <div class="ds-bridge-tool-title">
           <span>⚡ درخواست اجرای ${approvalItems.length > 1 ? approvalItems.length + ' ابزار' : 'ابزار'}</span>
-          <span class="ds-bridge-tool-badge">${toolBadge}</span>
+          <span class="ds-bridge-tool-badge">${escapeHtml(toolBadge)}</span>
         </div>
         <span class="ds-bridge-tool-status-tag">نیازمند تایید</span>
       </div>
 
       ${worktreeBannerHtml}
 
-      <div class="ds-bridge-tool-reason">${reasonText}</div>
+      <div class="ds-bridge-tool-reason">${escapeHtml(reasonText)}</div>
 
       <div class="ds-bridge-tool-items-container">
         ${itemsPreviewHtml}
@@ -555,7 +602,11 @@
       if (denyBtn) denyBtn.disabled = true;
 
       const sessionId = getCurrentSessionId();
-      const toolsToRun = approvalItems.map(it => ({ tool: it.tool, params: it.params }));
+      const toolsToRun = approvalItems.map(it => ({
+        approval_id: it.approval_id,
+        tool: it.tool,
+        params: it.params
+      }));
 
       chrome.runtime.sendMessage({
         action: 'EXECUTE_TOOL',
@@ -569,7 +620,10 @@
 
         // Assemble previous outputs (if any tools executed automatically earlier in this turn)
         const prevBlocks = (toolExec.executed_so_far || []).map(item => {
-          const blk = { tool_result: item.result };
+          const resObj = item.result && typeof item.result === 'object'
+            ? { tool: item.tool, ...item.result }
+            : { tool: item.tool, success: false, error: 'Missing result' };
+          const blk = { tool_result: resObj };
           return "```json\n" + JSON.stringify(blk, null, 2) + "\n```";
         });
 
@@ -614,7 +668,10 @@
       showToast(`درخواست اجرای ابزار توسط شما رد شد`, 'info');
 
       const prevBlocks = (toolExec.executed_so_far || []).map(item => {
-        const blk = { tool_result: item.result };
+        const resObj = item.result && typeof item.result === 'object'
+          ? { tool: item.tool, ...item.result }
+          : { tool: item.tool, success: false, error: 'Missing result' };
+        const blk = { tool_result: resObj };
         return "```json\n" + JSON.stringify(blk, null, 2) + "\n```";
       });
 
@@ -645,7 +702,12 @@
     }
 
     if (textarea.tagName === 'TEXTAREA') {
-      textarea.value = text;
+      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+      if (nativeSetter) {
+        nativeSetter.call(textarea, text);
+      } else {
+        textarea.value = text;
+      }
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
       textarea.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
@@ -684,12 +746,17 @@
   }
 
   function escapeHtml(str) {
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   // 8. Stream intercept from inject.js (Network layer)
   window.addEventListener('message', (event) => {
-    if (event.source !== window || !event.data) return;
+    if (event.source !== window || event.origin !== window.location.origin || !event.data) return;
 
     if (event.data.type === 'DEEPSEEK_BRIDGE_STREAM_COMPLETE') {
       const payload = event.data.payload;
@@ -1228,9 +1295,10 @@
       }
       const uncommittedCount = (res.uncommitted_files || []).length;
       const statText = res.shortstat || (uncommittedCount ? `${uncommittedCount} فایل تغییر یافته` : 'بدون تغییر');
+      const commitsAhead = Number(res.commits_ahead) || 0;
       statusBox.innerHTML = `
         <div style="font-size: 11.5px; color: #cbd5e1;">📊 وضعیت: <strong>${escapeHtml(statText)}</strong></div>
-        <div style="font-size: 10.5px; color: #94a3b8; margin-top: 3px;">کامیت‌ها جلوتر از پایه: ${res.commits_ahead || 0}</div>
+        <div style="font-size: 10.5px; color: #94a3b8; margin-top: 3px;">کامیت‌ها جلوتر از پایه: ${commitsAhead}</div>
       `;
     });
   }
@@ -1361,12 +1429,24 @@
         btn.disabled = true;
         btn.innerHTML = '⏳ در حال ارسال...';
 
-        chrome.runtime.sendMessage({ action: 'SEND_CHAT', data: { ...data, manual: true } }, (res) => {
+        const manualPayload = {
+          ...data,
+          manual: true,
+          url: window.location.href,
+          session_id: getCurrentSessionId(),
+          project_path: lastConfiguredProjectPath || '',
+          timestamp: new Date().toISOString()
+        };
+
+        chrome.runtime.sendMessage({ action: 'SEND_CHAT', data: manualPayload }, (res) => {
           btn.disabled = false;
           if (res && res.success) {
             btn.className = 'ds-bridge-msg-btn success';
             btn.innerHTML = '✓ ارسال شد';
             showToast('پیام به سرور ارسال شد', 'success');
+            if (res.data && res.data.tool_execution) {
+              handleToolExecutionFromBackend(res.data.tool_execution);
+            }
             setTimeout(() => {
               btn.className = 'ds-bridge-msg-btn';
               btn.innerHTML = '🚀 ارسال به localhost';
@@ -1576,8 +1656,8 @@
       detailHtml = `
         <div class="ds-claude-file-meta">
           <span>File:</span> <code>${escapeHtml(params.file_path || '')}</code>
-          ${params.offset ? `<span class="ds-claude-badge-subtle">offset: ${params.offset}</span>` : ''}
-          ${params.limit ? `<span class="ds-claude-badge-subtle">limit: ${params.limit}</span>` : ''}
+          ${params.offset !== undefined && params.offset !== null ? `<span class="ds-claude-badge-subtle">offset: ${escapeHtml(String(params.offset))}</span>` : ''}
+          ${params.limit !== undefined && params.limit !== null ? `<span class="ds-claude-badge-subtle">limit: ${escapeHtml(String(params.limit))}</span>` : ''}
         </div>
       `;
     } else if (tool === 'list_dir') {
@@ -1585,7 +1665,7 @@
         <div class="ds-claude-file-meta">
           <span>Directory:</span> <code>${escapeHtml(params.path || '.')}</code>
           ${params.recursive ? '<span class="ds-claude-badge-subtle">recursive</span>' : ''}
-          ${params.max_entries ? `<span class="ds-claude-badge-subtle">max_entries: ${params.max_entries}</span>` : ''}
+          ${params.max_entries !== undefined && params.max_entries !== null ? `<span class="ds-claude-badge-subtle">max_entries: ${escapeHtml(String(params.max_entries))}</span>` : ''}
         </div>
       `;
     } else {
@@ -1759,6 +1839,7 @@
   }
 
   // Inject Claude Code Header Command Center Bar
+  let lastHeaderBarSignature = '';
   function injectHeaderStatusBar() {
     const header = document.querySelector('.the-header, ._765a5cd');
     if (!header) return;
@@ -1772,6 +1853,7 @@
       bar = document.createElement('div');
       bar.id = 'ds-claude-header-status-bar';
       bar.className = 'ds-claude-header-bar';
+      lastHeaderBarSignature = '';
 
       const insertPoint = header.querySelector('._9986c0c, ._9fcbeda') || header.firstElementChild;
       if (insertPoint && insertPoint.nextSibling) {
@@ -1780,6 +1862,10 @@
         header.appendChild(bar);
       }
     }
+
+    const signature = `${projectName}|${modeInfo.title}|${wtBranch || ''}`;
+    if (signature === lastHeaderBarSignature) return;
+    lastHeaderBarSignature = signature;
 
     bar.innerHTML = `
       <span class="ds-claude-header-dot"></span>

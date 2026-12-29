@@ -108,7 +108,7 @@ class PermissionManager:
             }
 
         return {
-            "allowed": True,
-            "requires_approval": False,
-            "reason": "Default permitted."
+            "allowed": False,
+            "requires_approval": True,
+            "reason": "Unknown permission mode: blocked by default (fail-closed)."
         }

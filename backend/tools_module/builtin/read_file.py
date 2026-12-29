@@ -38,6 +38,9 @@ class ReadFileTool(BaseTool):
         }
     }
 
+    MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB safety cap
+    MAX_OUTPUT_CHARS = 512 * 1024      # 512 KB output cap
+
     def execute(self, file_path: str, offset: int = 1, limit: int = 2000) -> ToolResult:
         if not os.path.exists(file_path):
             return ToolResult(success=False, error=f"File not found: '{file_path}'")
@@ -46,6 +49,13 @@ class ReadFileTool(BaseTool):
             return ToolResult(success=False, error=f"Path is a directory, not a file: '{file_path}'")
 
         try:
+            file_size = os.path.getsize(file_path)
+            if file_size > self.MAX_FILE_BYTES:
+                return ToolResult(
+                    success=False,
+                    error=f"File '{file_path}' is too large to read ({file_size} bytes; limit is {self.MAX_FILE_BYTES} bytes)."
+                )
+
             with open(file_path, "rb") as bf:
                 raw_bytes = bf.read()
 
@@ -64,12 +74,18 @@ class ReadFileTool(BaseTool):
             lines = text_content.splitlines(keepends=True)
 
             total_lines = len(lines)
-            start_idx = max(0, offset - 1)
-            end_idx = min(total_lines, start_idx + limit)
+            safe_offset = 1 if offset is None else max(1, int(offset))
+            safe_limit = 2000 if limit is None else max(1, int(limit))
+            start_idx = max(0, safe_offset - 1)
+            end_idx = min(total_lines, start_idx + safe_limit)
 
             selected_lines = lines[start_idx:end_idx]
             numbered = [f"{start_idx + i + 1}\t{line}" for i, line in enumerate(selected_lines)]
             content = "".join(numbered)
+            truncated = False
+            if len(content) > self.MAX_OUTPUT_CHARS:
+                content = content[:self.MAX_OUTPUT_CHARS] + "\n... (output truncated)"
+                truncated = True
 
             return ToolResult(
                 success=True,
@@ -78,7 +94,8 @@ class ReadFileTool(BaseTool):
                     "total_lines": total_lines,
                     "lines_returned": len(selected_lines),
                     "file_path": file_path,
-                    "encoding": encoding
+                    "encoding": encoding,
+                    "truncated": truncated,
                 }
             )
         except Exception as e:

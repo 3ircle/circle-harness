@@ -43,8 +43,17 @@ class EditFileTool(BaseTool):
     }
 
     def execute(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> ToolResult:
+        if not file_path:
+            return ToolResult(success=False, error="File path cannot be empty.")
+
         if not os.path.exists(file_path):
             return ToolResult(success=False, error=f"File not found: '{file_path}'")
+
+        if os.path.isdir(file_path):
+            return ToolResult(success=False, error=f"Path is a directory, not a file: '{file_path}'")
+
+        if not old_string:
+            return ToolResult(success=False, error="`old_string` cannot be empty.")
 
         try:
             with open(file_path, "r", encoding="utf-8") as f:

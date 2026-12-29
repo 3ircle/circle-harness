@@ -17,11 +17,13 @@
 
       // Identify DeepSeek chat completion or message stream endpoint
       const isChatCompletion = url.includes('/chat/completion') ||
-                               url.includes('/api/v0/chat') ||
-                               url.includes('/api/chat') ||
+                               url.includes('/api/v0/chat/completion') ||
+                               url.includes('/api/chat/completion') ||
                                (url.includes('deepseek.com') && url.includes('completion'));
+      const contentType = (response && response.headers && response.headers.get('content-type')) || '';
+      const isEventStream = contentType.includes('text/event-stream');
 
-      if (isChatCompletion && response && response.body && !response.bodyUsed) {
+      if (isChatCompletion && isEventStream && response && response.ok && response.body && !response.bodyUsed) {
         console.log('[DeepSeek Bridge Interceptor] Intercepted chat completion stream:', url);
 
         // Tee the stream so original continues to DeepSeek UI unaffected
@@ -106,7 +108,7 @@
             source: 'network-stream',
             timestamp: new Date().toISOString()
           }
-        }, '*');
+        }, window.location.origin);
       }
     } catch (streamErr) {
       console.warn('[DeepSeek Bridge Interceptor] Error reading stream:', streamErr);

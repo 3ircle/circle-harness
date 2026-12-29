@@ -25,10 +25,29 @@ chrome.runtime.onInstalled.addListener(async () => {
   console.log('[DeepSeek Bridge] Background service worker initialized.');
 });
 
+// Validate that target server URL points strictly to localhost / 127.0.0.1
+function isAllowedLocalServerUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+           (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  } catch (e) {
+    return false;
+  }
+}
+
+function isExtensionPageSender(sender) {
+  const extOrigin = chrome.runtime.getURL('');
+  return Boolean(sender && sender.url && sender.url.startsWith(extOrigin));
+}
+
 // Helper to get settings
 async function getSettings() {
   const data = await chrome.storage.local.get(['serverUrl', 'autoSend', 'includeThinking', 'history']);
   let serverUrl = data.serverUrl || DEFAULT_SETTINGS.serverUrl;
+  if (!isAllowedLocalServerUrl(serverUrl)) {
+    serverUrl = DEFAULT_SETTINGS.serverUrl;
+  }
   return {
     serverUrl,
     autoSend: data.autoSend !== undefined ? data.autoSend : DEFAULT_SETTINGS.autoSend,
@@ -48,11 +67,11 @@ async function addToHistory(item) {
   }
 }
 
-// Perform fetch with automatic slash-retry
+// Perform fetch with automatic slash-retry (only on 404/301, never on 500 to avoid duplicate tool execution)
 async function fetchWithRetry(url, options) {
   try {
     const response = await fetch(url, options);
-    if (response.status === 500 || response.status === 404 || response.status === 301) {
+    if (response.status === 404 || response.status === 301) {
       const alternateUrl = url.endsWith('/') ? url.slice(0, -1) : url + '/';
       console.warn(`[DeepSeek Bridge] Got status ${response.status} from ${url}, retrying with ${alternateUrl}`);
       try {
@@ -66,6 +85,9 @@ async function fetchWithRetry(url, options) {
     }
     return { response, usedUrl: url };
   } catch (err) {
+    if (err && err.name === 'AbortError') {
+      throw err;
+    }
     const alternateUrl = url.endsWith('/') ? url.slice(0, -1) : url + '/';
     try {
       const altResponse = await fetch(alternateUrl, options);
@@ -120,7 +142,7 @@ async function createSessionInBackend(sessionData) {
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), 90000);
 
     const { response } = await fetchWithRetry(targetUrl, {
       method: 'POST',
@@ -277,6 +299,7 @@ async function sendChatToServer(chatData) {
     source: 'deepseek-web',
     url: chatData.url || '',
     session_id: chatData.sessionId || chatData.session_id || null,
+    project_path: chatData.project_path || '',
     manual: Boolean(chatData.manual)
   };
 
@@ -295,7 +318,7 @@ async function sendChatToServer(chatData) {
     console.log('[DeepSeek Bridge] Sending POST to:', targetUrl);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), 90000);
 
     const { response, usedUrl } = await fetchWithRetry(targetUrl, {
       method: 'POST',
@@ -338,7 +361,7 @@ async function sendChatToServer(chatData) {
       targetUrl: usedUrl
     };
   } catch (error) {
-    const errorMsg = error.name === 'AbortError' ? 'Connection timed out (10s)' : (error.message || 'Network error');
+    const errorMsg = error.name === 'AbortError' ? 'Connection timed out (90s)' : (error.message || 'Network error');
     console.error('[DeepSeek Bridge] Fetch failed:', error);
 
     historyEntry.status = 'error';
@@ -357,6 +380,13 @@ async function sendChatToServer(chatData) {
 async function testConnection(customUrl) {
   const settings = await getSettings();
   let targetUrl = (customUrl || settings.serverUrl || DEFAULT_SETTINGS.serverUrl).trim();
+  if (!isAllowedLocalServerUrl(targetUrl)) {
+    return {
+      connected: false,
+      error: 'Only localhost / 127.0.0.1 server URLs are allowed',
+      url: targetUrl
+    };
+  }
 
   try {
     const controller = new AbortController();
@@ -443,7 +473,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'TEST_CONNECTION') {
-    testConnection(request.url).then(sendResponse);
+    const customUrl = isExtensionPageSender(sender) ? request.url : null;
+    testConnection(customUrl).then(sendResponse);
     return true;
   }
 
@@ -453,13 +484,26 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   if (request.action === 'SAVE_SETTINGS') {
-    chrome.storage.local.set(request.settings).then(() => {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ success: false, error: 'Forbidden: settings can only be changed from extension popup.' });
+      return true;
+    }
+    const nextSettings = { ...(request.settings || {}) };
+    if (nextSettings.serverUrl !== undefined && !isAllowedLocalServerUrl(nextSettings.serverUrl)) {
+      sendResponse({ success: false, error: 'Only localhost / 127.0.0.1 server URLs are allowed.' });
+      return true;
+    }
+    chrome.storage.local.set(nextSettings).then(() => {
       sendResponse({ success: true });
     });
     return true;
   }
 
   if (request.action === 'CLEAR_HISTORY') {
+    if (!isExtensionPageSender(sender)) {
+      sendResponse({ success: false, error: 'Forbidden: history can only be cleared from extension popup.' });
+      return true;
+    }
     chrome.storage.local.set({ history: [] }).then(() => {
       sendResponse({ success: true });
     });

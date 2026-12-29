@@ -29,15 +29,34 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Save Server URL
   saveUrlBtn.addEventListener('click', () => {
     const url = serverUrlInput.value.trim() || 'http://localhost:8000/chat/';
+    try {
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+          (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1')) {
+        statusIndicator.className = 'status-indicator offline';
+        statusText.textContent = 'فقط localhost مجاز است';
+        return;
+      }
+    } catch (e) {
+      statusIndicator.className = 'status-indicator offline';
+      statusText.textContent = 'آدرس نامعتبر است';
+      return;
+    }
+
     chrome.runtime.sendMessage({
       action: 'SAVE_SETTINGS',
       settings: { serverUrl: url }
-    }, () => {
-      saveUrlBtn.textContent = '✓ ذخیره شد';
-      setTimeout(() => {
-        saveUrlBtn.textContent = 'ذخیره';
-      }, 1500);
-      checkConnection(url);
+    }, (res) => {
+      if (res && res.success) {
+        saveUrlBtn.textContent = '✓ ذخیره شد';
+        setTimeout(() => {
+          saveUrlBtn.textContent = 'ذخیره';
+        }, 1500);
+        checkConnection(url);
+      } else {
+        statusIndicator.className = 'status-indicator offline';
+        statusText.textContent = 'ذخیره ناموفق';
+      }
     });
   });
 
@@ -123,8 +142,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       el.innerHTML = `
         <div class="history-item-header">
-          <span class="history-badge ${statusClass}">${statusLabel}</span>
-          <span class="history-time">${dateStr}</span>
+          <span class="history-badge ${statusClass}">${escapeHtml(String(statusLabel))}</span>
+          <span class="history-time">${escapeHtml(dateStr)}</span>
         </div>
         <div class="history-msg" title="${escapeHtml(item.messagePreview || '')}">
           ${escapeHtml(item.messagePreview || '(پیام خالی)')}
@@ -136,8 +155,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return String(text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 });

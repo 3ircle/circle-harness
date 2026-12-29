@@ -30,11 +30,35 @@ def safe_rmtree(target_path: str):
             except Exception:
                 pass
         try:
-            shutil.rmtree(target_path, on_exc=_on_exc)
+            shutil.rmtree(target_path, onexc=_on_exc)
         except TypeError:
             shutil.rmtree(target_path, onerror=_remove_readonly)
     else:
         shutil.rmtree(target_path, onerror=_remove_readonly)
+
+
+GIT_REF_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
+
+
+def validate_git_ref(ref: str, field_name: str = "ref") -> str:
+    """
+    Validates a Git ref/branch name to prevent Git argument/option injection
+    (e.g. '--output=/tmp/pwn' or flags starting with '-').
+    """
+    if not ref or not isinstance(ref, str):
+        raise ValueError(f"Invalid {field_name}: must be a non-empty string.")
+    cleaned = ref.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or ".." in cleaned
+        or "@{" in cleaned
+        or cleaned.endswith(".")
+        or cleaned.endswith("/")
+        or not GIT_REF_REGEX.match(cleaned)
+    ):
+        raise ValueError(f"Invalid {field_name} '{ref}': rejected for security.")
+    return cleaned
 
 
 class WorktreeManager:
@@ -43,14 +67,25 @@ class WorktreeManager:
     Creates isolated checkouts under <repo>/.circle/worktrees/<session_id> on branch circle/session-<session_id[:8]>.
     """
 
-    def __init__(self, repo_path: str, session_id: str, base_ref: str = "HEAD"):
+    def __init__(
+        self,
+        repo_path: str,
+        session_id: str,
+        base_ref: str = "HEAD",
+        worktree_path: Optional[str] = None,
+        branch_name: Optional[str] = None,
+    ):
         self.repo_path = os.path.abspath(os.path.normpath(repo_path))
         self.session_id = session_id
         self.sanitized_id = re.sub(r"[^a-zA-Z0-9_\-]", "", session_id) or "default"
         self.short_id = self.sanitized_id[:8]
-        self.branch_name = f"circle/session-{self.short_id}"
-        self.base_ref = base_ref or "HEAD"
-        self.worktree_dir = os.path.join(self.repo_path, ".circle", "worktrees", self.sanitized_id)
+        self.branch_name = validate_git_ref(branch_name, "branch_name") if branch_name else f"circle/session-{self.short_id}"
+        self.base_ref = validate_git_ref(base_ref or "HEAD", "base_ref")
+        self.worktree_dir = (
+            os.path.abspath(os.path.normpath(worktree_path))
+            if worktree_path
+            else os.path.join(self.repo_path, ".circle", "worktrees", self.sanitized_id)
+        )
 
     def _run_git(self, args: List[str], cwd: Optional[str] = None) -> subprocess.CompletedProcess:
         target_cwd = cwd or self.repo_path
@@ -106,8 +141,16 @@ class WorktreeManager:
             # 2. Local git exclude fallback
             git_info_exclude = os.path.join(self.repo_path, ".git", "info", "exclude")
             if os.path.exists(os.path.dirname(git_info_exclude)):
-                with open(git_info_exclude, "a", encoding="utf-8") as f:
-                    f.write("\n.circle/\n")
+                exclude_needs_append = True
+                if os.path.exists(git_info_exclude):
+                    with open(git_info_exclude, "r", encoding="utf-8", errors="ignore") as f:
+                        exclude_content = f.read()
+                    if re.search(r"^\.circle/?$", exclude_content, flags=re.MULTILINE):
+                        exclude_needs_append = False
+                if exclude_needs_append:
+                    prefix = "\n" if (os.path.exists(git_info_exclude) and os.path.getsize(git_info_exclude) > 0) else ""
+                    with open(git_info_exclude, "a", encoding="utf-8") as f:
+                        f.write(f"{prefix}.circle/\n")
 
             return True
         except Exception:
@@ -125,12 +168,18 @@ class WorktreeManager:
             }
 
         self.ensure_gitignore_configured()
-        ref = base_ref or self.base_ref or "HEAD"
+        ref = validate_git_ref(base_ref or self.base_ref or "HEAD", "base_ref")
 
         # Check if worktree directory already exists and is active
         if os.path.exists(self.worktree_dir):
             list_res = self._run_git(["worktree", "list", "--porcelain"])
-            if self.worktree_dir in list_res.stdout:
+            norm_target = os.path.normcase(os.path.normpath(self.worktree_dir))
+            registered_paths = [
+                os.path.normcase(os.path.normpath(line[len("worktree "):].strip()))
+                for line in list_res.stdout.splitlines()
+                if line.startswith("worktree ")
+            ]
+            if norm_target in registered_paths:
                 return {
                     "success": True,
                     "reused": True,
@@ -187,11 +236,11 @@ class WorktreeManager:
         uncommitted_files = [line.strip() for line in status_res.stdout.splitlines() if line.strip()]
 
         # Commits ahead of base
-        count_res = self._run_git(["rev-list", "--count", f"{self.base_ref}..HEAD"], cwd=self.worktree_dir)
+        count_res = self._run_git(["rev-list", "--count", f"{self.base_ref}..HEAD", "--"], cwd=self.worktree_dir)
         commits_ahead = int(count_res.stdout.strip()) if count_res.returncode == 0 and count_res.stdout.strip().isdigit() else 0
 
         # Shortstat
-        stat_res = self._run_git(["diff", "--shortstat", self.base_ref, "HEAD"], cwd=self.worktree_dir)
+        stat_res = self._run_git(["diff", "--shortstat", self.base_ref, "HEAD", "--"], cwd=self.worktree_dir)
         shortstat = stat_res.stdout.strip()
 
         return {
@@ -212,24 +261,26 @@ class WorktreeManager:
             return {"success": False, "error": "Worktree does not exist on disk."}
 
         # 1. Committed diff between base and worktree HEAD
-        diff_committed = self._run_git(["diff", f"{self.base_ref}...HEAD"], cwd=self.worktree_dir).stdout
+        diff_committed = self._run_git(["diff", f"{self.base_ref}...HEAD", "--"], cwd=self.worktree_dir).stdout
 
         # 2. Uncommitted tracked diff in worktree
-        diff_uncommitted = self._run_git(["diff", "HEAD"], cwd=self.worktree_dir).stdout
+        diff_uncommitted = self._run_git(["diff", "HEAD", "--"], cwd=self.worktree_dir).stdout
 
         # 3. Untracked files diff
         untracked_diffs = []
-        status_res = self._run_git(["status", "--porcelain"], cwd=self.worktree_dir)
+        status_res = self._run_git(["status", "--porcelain", "-uall"], cwd=self.worktree_dir)
         for line in status_res.stdout.splitlines():
             if line.startswith("?? "):
-                rel_file = line[3:].strip()
-                # Run git diff --no-index /dev/null <rel_file>
-                nd = self._run_git(["diff", "--no-index", "/dev/null", rel_file], cwd=self.worktree_dir)
+                rel_file = line[3:].strip().strip('"')
+                if not rel_file or os.path.isdir(os.path.join(self.worktree_dir, rel_file)):
+                    continue
+                # Run git diff --no-index -- /dev/null <rel_file>
+                nd = self._run_git(["diff", "--no-index", "--", "/dev/null", rel_file], cwd=self.worktree_dir)
                 if nd.stdout:
                     untracked_diffs.append(nd.stdout)
 
         # 4. Summary stats
-        stat_output = self._run_git(["diff", "--stat", self.base_ref], cwd=self.worktree_dir).stdout.strip()
+        stat_output = self._run_git(["diff", "--stat", self.base_ref, "--"], cwd=self.worktree_dir).stdout.strip()
 
         all_parts = [diff_committed.strip(), diff_uncommitted.strip()] + [d.strip() for d in untracked_diffs]
         full_diff = "\n\n".join([p for p in all_parts if p]).strip()
@@ -287,11 +338,16 @@ class WorktreeManager:
 
         # Determine target branch in main repo
         current_branch = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-        target = target_branch or current_branch or "main"
+        target = validate_git_ref(target_branch, "target_branch") if target_branch else (current_branch or "main")
+
+        if strategy not in ("squash", "ff", "merge"):
+            return {"success": False, "error": f"Invalid merge strategy '{strategy}'."}
 
         # If on another branch, switch to target
         if current_branch != target:
-            checkout_res = self._run_git(["checkout", target])
+            checkout_res = self._run_git(["checkout", target, "--"])
+            if checkout_res.returncode != 0:
+                checkout_res = self._run_git(["checkout", target])
             if checkout_res.returncode != 0:
                 return {
                     "success": False,
@@ -303,7 +359,9 @@ class WorktreeManager:
         if strategy == "squash":
             merge_res = self._run_git(["merge", "--squash", self.branch_name])
             if merge_res.returncode != 0:
-                self._run_git(["merge", "--abort"])
+                # git merge --squash does not write MERGE_HEAD, so git merge --abort fails;
+                # reset --merge safely restores the clean working tree and index.
+                self._run_git(["reset", "--merge"])
                 return {
                     "success": False,
                     "error": f"Squash merge failed with conflicts: {merge_res.stderr.strip() or merge_res.stdout.strip()}"

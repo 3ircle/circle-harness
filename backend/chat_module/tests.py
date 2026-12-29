@@ -87,10 +87,24 @@ class MessageApprovalFlowTestCase(TestCase):
         self.assertIn("command", tool_exec["params"])
 
     def test_manual_execution_via_execute_endpoint(self):
-        # When user approves in UI, extension calls /chat/tools/execute/
+        # First, assistant emits tool call requiring approval -> backend issues single-use approval_id
+        tool_call_msg = '```json\n{"tool": "bash", "params": {"command": "echo approved_run"}}\n```'
+        msg_res = self.client.post(
+            "/chat/",
+            data=json.dumps({
+                "message": tool_call_msg,
+                "session_id": "test_session_123",
+                "role": "assistant"
+            }),
+            content_type="application/json"
+        )
+        self.assertEqual(msg_res.status_code, 200)
+        approval_id = msg_res.json()["tool_execution"]["approval_items"][0]["approval_id"]
+
+        # When user approves in UI, extension calls /chat/tools/execute/ with the approval_id
         payload = {
             "session_id": "test_session_123",
-            "tools": [{"tool": "bash", "params": {"command": "echo approved_run"}}]
+            "tools": [{"approval_id": approval_id, "tool": "bash", "params": {"command": "echo approved_run"}}]
         }
         response = self.client.post(
             "/chat/tools/execute/",
@@ -312,4 +326,252 @@ class WorktreeApiTestCase(TestCase):
         # Now file MUST exist in main repo!
         self.assertTrue(os.path.exists(file_in_main))
 
+
+
+
+class SessionAndMessageBugFixTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.client = APIClient()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.project_path = self.tmpdir.name
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_ping_does_not_pollute_chat_messages(self):
+        res = self.client.post(
+            "/chat/",
+            {"message": "DeepSeek Bridge connection test", "ping": True},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.data.get("pong"))
+        self.assertEqual(ChatMessage.objects.count(), 0)
+
+    def test_auto_bind_only_rebinds_placeholder_session(self):
+        from chat_module.views import resolve_session_and_project_path
+        real_session = ChatSession.objects.create(
+            session_id="real-uuid-1111",
+            project_path=self.project_path,
+            project_name="proj1",
+        )
+        session, _, _ = resolve_session_and_project_path("real-uuid-2222", "")
+        real_session.refresh_from_db()
+        self.assertEqual(real_session.session_id, "real-uuid-1111")
+        self.assertIsNone(session)
+
+        placeholder = ChatSession.objects.create(
+            session_id="session_abc123",
+            project_path=self.project_path,
+            project_name="proj2",
+        )
+        bound, _, _ = resolve_session_and_project_path("real-uuid-3333", "")
+        placeholder.refresh_from_db()
+        self.assertEqual(bound.id, placeholder.id)
+        self.assertEqual(placeholder.session_id, "real-uuid-3333")
+
+    def test_resolve_tool_params_resolves_relative_bash_cwd(self):
+        from chat_module.views import resolve_tool_params
+        params = resolve_tool_params("bash", {"command": "echo hi", "cwd": "sub/dir"}, self.project_path)
+        expected = os.path.normpath(os.path.join(self.project_path, "sub/dir"))
+        self.assertEqual(params["cwd"], expected)
+
+    def test_message_view_auto_executed_tool_includes_singular_tool_and_tool_key_in_results(self):
+        ChatSession.objects.create(
+            session_id="sess-tool-test",
+            project_path=self.project_path,
+            project_name="demo",
+            permission_mode="bypass_permissions",
+        )
+        msg = '```json\n{"tool": "list_dir", "params": {"path": "."}}\n```'
+        res = self.client.post(
+            "/chat/",
+            {"message": msg, "session_id": "sess-tool-test"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        tool_exec = res.data["tool_execution"]
+        self.assertEqual(tool_exec["action"], "executed")
+        self.assertEqual(tool_exec["tool"], "list_dir")
+        self.assertEqual(tool_exec["tools"], ["list_dir"])
+        self.assertEqual(tool_exec["results"][0]["result"]["tool"], "list_dir")
+
+    def test_message_view_executed_so_far_preserves_tool_name_when_approval_needed(self):
+        ChatSession.objects.create(
+            session_id="sess-mixed-test",
+            project_path=self.project_path,
+            project_name="demo",
+            permission_mode="manual",
+        )
+        msg = (
+            '```json\n{"tool": "list_dir", "params": {"path": "."}}\n```\n'
+            '```json\n{"tool": "bash", "params": {"command": "echo hi"}}\n```'
+        )
+        res = self.client.post(
+            "/chat/",
+            {"message": msg, "session_id": "sess-mixed-test"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        tool_exec = res.data["tool_execution"]
+        self.assertEqual(tool_exec["action"], "requires_approval")
+        self.assertEqual(len(tool_exec["executed_so_far"]), 1)
+        self.assertEqual(tool_exec["executed_so_far"][0]["result"]["tool"], "list_dir")
+
+    def test_session_mode_update_validates_mode_and_uses_effective_path(self):
+        wt_dir = os.path.join(self.project_path, "wt")
+        os.makedirs(wt_dir, exist_ok=True)
+        ChatSession.objects.create(
+            session_id="sess-mode-test",
+            project_path=self.project_path,
+            project_name="demo",
+            is_worktree_enabled=True,
+            worktree_path=wt_dir,
+            worktree_branch="circle/session-1234",
+        )
+        bad_res = self.client.post("/chat/sessions/sess-mode-test/mode/", {"mode": "invalid_mode"}, format="json")
+        self.assertEqual(bad_res.status_code, 400)
+
+        ok_res = self.client.post("/chat/sessions/sess-mode-test/mode/", {"mode": "plan"}, format="json")
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertIn(wt_dir, ok_res.data["system_prompt"])
+
+    def test_builtin_tool_edge_cases(self):
+        from tools_module import ToolRegistry
+        test_file = os.path.join(self.project_path, "sample.txt")
+        with open(test_file, "w", encoding="utf-8") as f:
+            f.write("hello world")
+
+        res = ToolRegistry.execute_tool(
+            "edit_file",
+            {"file_path": test_file, "old_string": "", "new_string": "X"},
+            mode="bypass_permissions",
+        )
+        self.assertFalse(res.success)
+        self.assertIn("empty", res.error.lower())
+
+        read_res = ToolRegistry.execute_tool(
+            "read_file",
+            {"file_path": test_file, "offset": None, "limit": None},
+            mode="bypass_permissions",
+        )
+        self.assertTrue(read_res.success)
+        self.assertIn("hello world", read_res.output)
+
+        write_res = ToolRegistry.execute_tool(
+            "write_file",
+            {"file_path": self.project_path, "content": "abc"},
+            mode="bypass_permissions",
+        )
+        self.assertFalse(write_res.success)
+
+
+class SecurityAuditRemediationTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.client = APIClient()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.project_path = self.tmpdir.name
+        self.session = ChatSession.objects.create(
+            session_id="sec_test_session",
+            project_path=self.project_path,
+            project_name="sec_proj",
+            permission_mode="bypass_permissions",
+        )
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_h01_tool_execute_rejects_missing_or_reused_approval_id(self):
+        # Direct call without approval_id must be rejected with 403
+        res = self.client.post(
+            "/chat/tools/execute/",
+            {"session_id": "sec_test_session", "tools": [{"tool": "bash", "params": {"command": "echo pwned"}}]},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 403)
+        self.assertFalse(res.data["success"])
+
+    def test_h02_blocks_cross_origin_web_requests_and_form_posts(self):
+        # Cross-origin web request blocked by LocalOriginSecurityMiddleware
+        res_origin = self.client.post(
+            "/chat/",
+            {"message": "hi", "session_id": "sec_test_session"},
+            format="json",
+            HTTP_ORIGIN="https://evil.example.com",
+        )
+        self.assertEqual(res_origin.status_code, 403)
+
+        # Chrome extension origin is allowed
+        res_ext = self.client.post(
+            "/chat/",
+            {"message": "hi", "session_id": "sec_test_session"},
+            format="json",
+            HTTP_ORIGIN="chrome-extension://abcdefghijklmnop",
+        )
+        self.assertEqual(res_ext.status_code, 200)
+
+        # Simple form POST rejected (415 Unsupported Media Type) because only JSONParser is enabled
+        res_form = self.client.post(
+            "/chat/",
+            data={"message": "hi", "session_id": "sec_test_session"},
+            content_type="application/x-www-form-urlencoded",
+        )
+        self.assertEqual(res_form.status_code, 415)
+
+    def test_h03_blocks_path_traversal_and_absolute_escape(self):
+        # Relative '..' traversal must be blocked
+        msg_traversal = '```json\n{"tool": "read_file", "params": {"file_path": "../../etc/passwd"}}\n```'
+        res = self.client.post(
+            "/chat/",
+            {"message": msg_traversal, "session_id": "sec_test_session", "role": "assistant"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        tool_res = res.data["tool_execution"]["results"][0]["result"]
+        self.assertFalse(tool_res["success"])
+        self.assertIn("Access denied", tool_res["error"])
+
+        # Absolute path outside workspace must be blocked
+        outside_path = os.path.abspath(os.path.join(self.project_path, "..", "outside_secret.txt"))
+        msg_abs = json.dumps({"tool": "write_file", "params": {"file_path": outside_path, "content": "x"}})
+        res_abs = self.client.post(
+            "/chat/",
+            {"message": f"```json\n{msg_abs}\n```", "session_id": "sec_test_session", "role": "assistant"},
+            format="json",
+        )
+        self.assertEqual(res_abs.status_code, 200)
+        tool_res_abs = res_abs.data["tool_execution"]["results"][0]["result"]
+        self.assertFalse(tool_res_abs["success"])
+        self.assertIn("Access denied", tool_res_abs["error"])
+
+    def test_h06_blocks_git_option_injection_in_base_ref(self):
+        res = self.client.post(
+            "/chat/sessions/",
+            {
+                "session_id": "sec_wt_inject",
+                "project_path": self.project_path,
+                "is_worktree_enabled": True,
+                "base_ref": "--output=/tmp/pwned",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Invalid base_ref", res.data["error"])
+
+    def test_h07_unknown_session_fails_closed_to_manual_mode(self):
+        from chat_module.views import resolve_session_and_project_path
+        _, _, mode = resolve_session_and_project_path("nonexistent_uuid_999", self.project_path)
+        self.assertEqual(mode, "manual")
+
+    def test_h10_non_assistant_role_does_not_execute_tools(self):
+        msg = '```json\n{"tool": "list_dir", "params": {"path": "."}}\n```'
+        res = self.client.post(
+            "/chat/",
+            {"message": msg, "session_id": "sec_test_session", "role": "user"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(res.data["tool_execution"])
 
