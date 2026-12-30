@@ -31,6 +31,8 @@ def main() -> None:
     import core.wsgi  # noqa: F401
     import chat_module.urls  # noqa: F401
     import chat_module.views  # noqa: F401
+    import providers_module.qwen_browser  # noqa: F401
+    import providers_module.qwen_sse_parser  # noqa: F401
     import providers_module.urls  # noqa: F401
     import providers_module.views  # noqa: F401
     import tools_module.builtin  # noqa: F401

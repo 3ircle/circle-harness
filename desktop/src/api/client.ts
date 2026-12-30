@@ -1,6 +1,8 @@
 import type {
+  AppSettings,
   BrowserStatus,
   PermissionMode,
+  ProviderId,
   RegisteredTool,
   SessionSummary,
   StoredMessage,
@@ -55,6 +57,21 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 // ------------------------------------------------------------------
+// Global App Settings APIs
+// ------------------------------------------------------------------
+export const settingsApi = {
+  get(): Promise<AppSettings> {
+    return apiJson('/chat/settings/');
+  },
+  update(payload: Partial<AppSettings>): Promise<AppSettings> {
+    return apiJson('/chat/settings/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
+// ------------------------------------------------------------------
 // Browser Engine Control APIs
 // ------------------------------------------------------------------
 export const browserApi = {
@@ -96,6 +113,7 @@ export const sessionsApi = {
   },
   createOrUpdate(payload: {
     session_id: string;
+    provider?: ProviderId;
     project_path: string;
     project_name?: string;
     permission_mode?: PermissionMode;

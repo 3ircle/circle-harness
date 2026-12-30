@@ -75,14 +75,14 @@ class WorktreeManager:
         worktree_path: Optional[str] = None,
         branch_name: Optional[str] = None,
     ):
-        self.repo_path = os.path.abspath(os.path.normpath(repo_path))
+        self.repo_path = os.path.realpath(os.path.abspath(os.path.normpath(repo_path)))
         self.session_id = session_id
         self.sanitized_id = re.sub(r"[^a-zA-Z0-9_\-]", "", session_id) or "default"
         self.short_id = self.sanitized_id[:8]
         self.branch_name = validate_git_ref(branch_name, "branch_name") if branch_name else f"circle/session-{self.short_id}"
         self.base_ref = validate_git_ref(base_ref or "HEAD", "base_ref")
         self.worktree_dir = (
-            os.path.abspath(os.path.normpath(worktree_path))
+            os.path.realpath(os.path.abspath(os.path.normpath(worktree_path)))
             if worktree_path
             else os.path.join(self.repo_path, ".circle", "worktrees", self.sanitized_id)
         )
@@ -173,9 +173,9 @@ class WorktreeManager:
         # Check if worktree directory already exists and is active
         if os.path.exists(self.worktree_dir):
             list_res = self._run_git(["worktree", "list", "--porcelain"])
-            norm_target = os.path.normcase(os.path.normpath(self.worktree_dir))
+            norm_target = os.path.normcase(os.path.realpath(self.worktree_dir))
             registered_paths = [
-                os.path.normcase(os.path.normpath(line[len("worktree "):].strip()))
+                os.path.normcase(os.path.realpath(line[len("worktree "):].strip()))
                 for line in list_res.stdout.splitlines()
                 if line.startswith("worktree ")
             ]

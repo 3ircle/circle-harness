@@ -9,9 +9,11 @@ import {
   PanelLeftClose,
   Plus,
   Search,
+  Settings,
   Trash2,
 } from 'lucide-react';
-import type { BrowserStatus, SessionSummary } from '../types';
+import type { BrowserStatus, ProviderId, SessionSummary } from '../types';
+import { PROVIDER_META, ProviderAvatar } from './ProviderAvatar';
 
 interface ProjectGroup {
   key: string;
@@ -23,16 +25,19 @@ interface ProjectGroup {
 interface SidebarProps {
   sessions: SessionSummary[];
   activeSessionId: string | null;
+  activeProvider: ProviderId;
   backendOnline: boolean;
   browserStatus: BrowserStatus | null;
   toolCount: number;
+  messageDelaySeconds: number;
   collapsed: boolean;
   onToggleCollapse: () => void;
   onSelectSession: (session: SessionSummary) => void;
   onNewSessionClick: () => void;
   onNewChatInProject: (projectPath: string, projectName: string) => void;
   onDeleteSession: (sessionId: string) => void;
-  onOpenVisibleBrowser: () => void;
+  onOpenSettings: () => void;
+  onSwitchProvider: (provider: ProviderId) => void;
 }
 
 function normalizeProjectKey(projectPath: string, projectName: string): string {
@@ -64,16 +69,19 @@ function formatShortDate(iso?: string): string {
 export function Sidebar({
   sessions,
   activeSessionId,
+  activeProvider,
   backendOnline,
   browserStatus,
   toolCount,
+  messageDelaySeconds,
   collapsed,
   onToggleCollapse,
   onSelectSession,
   onNewSessionClick,
   onNewChatInProject,
   onDeleteSession,
-  onOpenVisibleBrowser,
+  onOpenSettings,
+  onSwitchProvider,
 }: SidebarProps) {
   const [filter, setFilter] = useState('');
   // Track explicitly expanded project folders (all collapsed by default except the active project!)
@@ -276,6 +284,11 @@ export function Sidebar({
                               <span className="text-[12px] truncate flex-1 text-right">
                                 <bdi>{s.title || fallbackLabel}</bdi>
                               </span>
+                              {s.provider === 'qwen' && (
+                                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-violet-500/15 text-violet-300 shrink-0">
+                                  QW
+                                </span>
+                              )}
                               {s.is_worktree_enabled && (
                                 <GitBranch className="w-3 h-3 text-emerald-400/80 shrink-0" />
                               )}
@@ -331,6 +344,11 @@ export function Sidebar({
                     <span className="text-[12px] truncate flex-1 text-right">
                       <bdi>{s.title || 'چت آزاد جدید'}</bdi>
                     </span>
+                    {s.provider === 'qwen' && (
+                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-violet-500/15 text-violet-300 shrink-0">
+                        QW
+                      </span>
+                    )}
                     <button
                       type="button"
                       title="حذف چت"
@@ -350,42 +368,86 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Bottom Bridge Status Card */}
-      <div className="p-2.5 border-t border-white/[0.06]">
+      {/* Bottom Provider Switcher & Unified Profile / Settings Button */}
+      <div className="p-2.5 border-t border-white/[0.06] space-y-1.5">
+        <div
+          role="group"
+          aria-label="انتخاب سرویس هوش مصنوعی"
+          className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#191817] border border-white/[0.06]"
+        >
+          <button
+            type="button"
+            onClick={() => onSwitchProvider('qwen')}
+            className={`inline-flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+              activeProvider === 'qwen'
+                ? 'bg-[#30302e] text-[#faf9f5] shadow-sm'
+                : 'text-[#8f8d85] hover:text-[#eceae4]'
+            }`}
+          >
+            <ProviderAvatar provider="qwen" size="xs" />
+            <span>Qwen</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSwitchProvider('deepseek')}
+            className={`inline-flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+              activeProvider === 'deepseek'
+                ? 'bg-[#30302e] text-[#faf9f5] shadow-sm'
+                : 'text-[#8f8d85] hover:text-[#eceae4]'
+            }`}
+          >
+            <ProviderAvatar provider="deepseek" size="xs" />
+            <span>DeepSeek</span>
+          </button>
+        </div>
+
         <button
           type="button"
-          onClick={onOpenVisibleBrowser}
-          title="کلیک برای باز کردن پنجره مرورگر (لاگین / کپچا)"
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.05] transition-colors cursor-pointer text-left"
+          onClick={onOpenSettings}
+          title="تنظیمات و پروفایل هوش مصنوعی"
+          className="group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.06] border border-transparent hover:border-white/[0.06] transition-colors cursor-pointer text-left"
         >
-          <div className="w-7 h-7 rounded-full bg-[#30302e] border border-white/10 flex items-center justify-center text-xs font-semibold text-[#eceae4] shrink-0">
-            DS
+          <div className="relative shrink-0">
+            <ProviderAvatar provider={activeProvider} size="md" />
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#1f1e1d] ${
+                !backendOnline
+                  ? 'bg-rose-500'
+                  : browserStatus?.running
+                  ? browserStatus.needs_human_action
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400'
+                  : 'bg-[#7a7871]'
+              }`}
+            />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium text-[#eceae4] truncate">DeepSeek Bridge</div>
-            <div className="flex items-center gap-1.5 text-[11px] text-[#8f8d85]">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  !backendOnline
-                    ? 'bg-rose-500'
-                    : browserStatus?.running
-                    ? browserStatus.needs_human_action
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-400'
-                    : 'bg-[#7a7871]'
-                }`}
-              />
-              <span className="truncate">
-                {!backendOnline
-                  ? 'Backend offline'
-                  : browserStatus?.running
-                  ? browserStatus.headless
-                    ? 'Headless'
-                    : 'Visible'
-                  : `${toolCount} tools ready`}
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-[#eceae4] truncate">
+                {PROVIDER_META[activeProvider].name}
               </span>
+              {messageDelaySeconds > 0 && (
+                <span
+                  dir="ltr"
+                  className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[#d97757]/15 border border-[#d97757]/30 text-[#f0b097] shrink-0"
+                >
+                  {messageDelaySeconds}s
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-[#8f8d85] truncate">
+              {!backendOnline
+                ? 'Backend offline'
+                : browserStatus?.running
+                ? browserStatus.headless
+                  ? 'Headless · تنظیمات'
+                  : 'Visible · تنظیمات'
+                : `${toolCount} tools · تنظیمات`}
             </div>
           </div>
+          <span className="w-7 h-7 rounded-lg bg-white/[0.04] group-hover:bg-white/[0.08] flex items-center justify-center text-[#8f8d85] group-hover:text-[#eceae4] transition-colors shrink-0">
+            <Settings className="w-3.5 h-3.5" />
+          </span>
         </button>
       </div>
     </aside>

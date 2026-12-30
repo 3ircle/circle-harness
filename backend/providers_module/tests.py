@@ -10,6 +10,8 @@ from rest_framework.test import APIClient
 from .base import Attachment, StreamChunk
 from .deepseek_browser import DeepSeekBrowserProvider
 from .manager import ProviderManager
+from .qwen_browser import QwenBrowserProvider
+from .qwen_sse_parser import QwenSSEParser
 from .sse_parser import DeepSeekSSEParser
 
 
@@ -408,3 +410,310 @@ class DeepSeekBrowserE2ETests(SimpleTestCase):
             self.assertTrue(Path(profile_path).exists())
         finally:
             mgr.stop(provider="deepseek")
+
+
+class QwenSSEParserTests(SimpleTestCase):
+    def test_qwen_v2_response_created_and_phase_streaming(self):
+        parser = QwenSSEParser()
+
+        d0 = parser.feed(json.dumps({
+            "response.created": {"chat_id": "qwen-chat-101", "response_id": "resp-1", "model": "qwen3-max"}
+        }))
+        self.assertEqual(parser.session_id, "qwen-chat-101")
+        self.assertEqual(parser.model, "qwen3-max")
+        self.assertEqual(d0.content_delta, "")
+
+        # Think phase tokens go to thinking_delta
+        d1 = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "Step 1: ", "phase": "think", "status": "typing"}}]
+        }))
+        self.assertEqual(d1.thinking_delta, "Step 1: ")
+        self.assertEqual(d1.content_delta, "")
+
+        # thinking_summary extra block also routes to thinking_delta
+        d_sum = parser.feed(json.dumps({
+            "choices": [{
+                "delta": {
+                    "content": "",
+                    "phase": "thinking_summary",
+                    "extra": {
+                        "summary_title": {"content": ["Inspect files"]},
+                        "summary_thought": {"content": ["Checking structure."]},
+                    },
+                }
+            }]
+        }))
+        self.assertIn("Inspect files", d_sum.thinking_delta)
+        self.assertIn("Checking structure.", d_sum.thinking_delta)
+
+        # Web search phase is ignored
+        d_ws = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "searching web...", "phase": "web_search", "status": "typing"}}]
+        }))
+        self.assertEqual(d_ws.thinking_delta, "")
+        self.assertEqual(d_ws.content_delta, "")
+
+        # Answer phase tokens go to content_delta
+        d2 = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "Final ", "phase": "answer", "status": "typing"}}]
+        }))
+        self.assertEqual(d2.content_delta, "Final ")
+
+        d3 = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "Reply!", "phase": "answer", "status": "finished"}}]
+        }))
+        self.assertEqual(d3.content_delta, "Reply!")
+        self.assertTrue(d3.done)
+
+        self.assertIn("Step 1: ", parser.accumulated_thinking)
+        self.assertIn("Inspect files", parser.accumulated_thinking)
+        self.assertIn("Checking structure.", parser.accumulated_thinking)
+        self.assertEqual(parser.accumulated_content, "Final Reply!")
+
+    def test_qwen_inline_think_tags_across_chunk_boundaries(self):
+        parser = QwenSSEParser()
+
+        chunks = [
+            "<thi",
+            "nk>Hidden ",
+            "reason</th",
+            "ink>Visible answer",
+        ]
+        for ch in chunks:
+            parser.feed(json.dumps({"choices": [{"delta": {"content": ch}}]}))
+        parser.feed("[DONE]")
+
+        self.assertEqual(parser.accumulated_thinking, "Hidden reason")
+        self.assertEqual(parser.accumulated_content, "Visible answer")
+
+
+MOCK_QWEN_CHAT_HTML = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Mock Qwen</title></head>
+<body>
+  <div id="qwen-messages">
+    <!-- Simulate Monaco Editor's hidden readonly textarea inside an earlier code block -->
+    <div class="monaco-editor">
+      <textarea tabindex="-1" readonly="true" aria-hidden="true" class="ime-text-area"></textarea>
+    </div>
+  </div>
+  <div class="mode-select">
+    <div class="mode-select-open" role="button" tabindex="0">Plus</div>
+    <div id="qwen-menu" style="display:none">
+      <div class="qwen-chat-v2-dropdown-menu-item mode-select-common-item">Upload attachment</div>
+    </div>
+    <input id="filesUpload" type="file" style="display:none" />
+  </div>
+  <div id="qwen-attached-info"></div>
+  <textarea class="message-input-textarea" placeholder="Ask Qwen"></textarea>
+  <button class="message-input-right-button-send" aria-label="Send">Send</button>
+  <script>
+    let attachedFiles = [];
+    let uploadArmed = false;
+    document.querySelector('.mode-select-open').addEventListener('click', () => {
+      document.getElementById('qwen-menu').style.display = 'block';
+    });
+    document.querySelector('.qwen-chat-v2-dropdown-menu-item').addEventListener('click', () => {
+      uploadArmed = true;
+      document.getElementById('qwen-menu').style.display = 'none';
+      document.getElementById('filesUpload').click();
+    });
+    document.getElementById('filesUpload').addEventListener('change', async (e) => {
+      if (!uploadArmed) return;
+      attachedFiles = [];
+      for (const f of e.target.files) {
+        const text = await f.text();
+        attachedFiles.push({ name: f.name, size: text.length });
+      }
+      document.getElementById('qwen-attached-info').innerHTML =
+        attachedFiles.map(f => '<div class="fileitem-file-name"><div class="fileitem-file-name-text">' + f.name + '</div></div>').join('');
+    });
+
+    document.querySelector('.message-input-right-button-send').addEventListener('click', async () => {
+      const ta = document.querySelector('.message-input-textarea');
+      const prompt = ta.value;
+      ta.value = '';
+
+      if (prompt.includes('QWEN_DOM_MODE')) {
+        const container = document.getElementById('qwen-messages');
+        const msg = document.createElement('div');
+        msg.className = 'response-message-container';
+        msg.setAttribute('data-message-id', 'qmsg-1');
+        msg.innerHTML =
+          '<div class="phase-think">Qwen DOM thought</div>' +
+          '<div class="response-message-content phase-answer"><h3>Qwen Result</h3><p>Works via DOM!</p></div>' +
+          '<div class="response-message-footer"><button aria-label="Copy">Copy</button></div>';
+        container.appendChild(msg);
+        return;
+      }
+
+      if (!window.location.pathname.includes('/c/')) {
+        history.pushState({}, '', '/c/qwen-session-888');
+      }
+
+      const resp = await fetch('/api/v2/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, files: attachedFiles })
+      });
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      const msg = document.createElement('div');
+      msg.className = 'response-message-container';
+      const ans = document.createElement('div');
+      ans.className = 'response-message-content phase-answer';
+      msg.appendChild(ans);
+      document.getElementById('qwen-messages').appendChild(msg);
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        ans.textContent += decoder.decode(value, { stream: true });
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+class _MockQwenHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        body = MOCK_QWEN_CHAT_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path.startswith("/api/v2/chat/completions"):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            req_json = json.loads(raw or "{}")
+            prompt = req_json.get("prompt", "")
+            files = req_json.get("files", [])
+            file_note = f" [attached:{files[0]['name']}]" if files else ""
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            chunks = [
+                {"response.created": {"chat_id": "qwen-session-888", "model": "qwen3-coder"}},
+                {"choices": [{"delta": {"content": "Thinking ", "phase": "think", "status": "typing"}}]},
+                {"choices": [{"delta": {"content": "deeply.", "phase": "think", "status": "finished"}}]},
+                {"choices": [{"delta": {"content": "Qwen: ", "phase": "answer", "status": "typing"}}]},
+                {"choices": [{"delta": {"content": f"{prompt}{file_note}", "phase": "answer", "status": "finished"}}]},
+            ]
+            for ch in chunks:
+                self.wfile.write(f"data: {json.dumps(ch)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                time.sleep(0.04)
+
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+
+class QwenBrowserE2ETests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockQwenHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.server_thread.start()
+        cls.tmpdir = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmpdir.cleanup()
+        super().tearDownClass()
+
+    def test_qwen_headless_browser_streaming_attachment_and_dom_fallback(self):
+        profile_path = str(Path(self.tmpdir.name) / "qwen_profile_e2e")
+        mgr = ProviderManager.get_instance()
+        provider = QwenBrowserProvider(
+            base_url=self.base_url,
+            profile_dir=profile_path,
+        )
+        mgr.set_provider_instance("qwen", provider)
+
+        client = APIClient()
+        try:
+            r_pre = client.get("/browser/status/?provider=qwen")
+            self.assertEqual(r_pre.status_code, 200)
+            self.assertIn("qwen", r_pre.json()["supported_providers"])
+            self.assertIn("deepseek", r_pre.json()["supported_providers"])
+            self.assertFalse(r_pre.json()["running"])
+
+            r_start = client.post("/browser/start/", {"provider": "qwen", "headless": True}, format="json")
+            self.assertEqual(r_start.status_code, 200, r_start.content)
+            self.assertTrue(r_start.json()["running"])
+            self.assertTrue(r_start.json()["logged_in"])
+
+            r_stream = client.post(
+                "/browser/send/",
+                {
+                    "provider": "qwen",
+                    "message": "Hello Qwen",
+                    "stream": True,
+                    "attachments": [
+                        {
+                            "filename": "prompt.md",
+                            "content": "# Qwen Prompt",
+                            "mime_type": "text/markdown",
+                        }
+                    ],
+                },
+                format="json",
+            )
+            self.assertEqual(r_stream.status_code, 200)
+            raw_stream = b"".join(r_stream.streaming_content).decode("utf-8")
+            events = []
+            for block in raw_stream.strip().split("\n\n"):
+                for line in block.splitlines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[6:]))
+
+            thinking = "".join(e["delta"] for e in events if e["chunk_type"] == "thinking")
+            content = "".join(e["delta"] for e in events if e["chunk_type"] == "content")
+            done_events = [e for e in events if e["chunk_type"] == "done"]
+
+            self.assertEqual(thinking, "Thinking deeply.")
+            self.assertEqual(content, "Qwen: Hello Qwen [attached:prompt.md]")
+            self.assertEqual(len(done_events), 1)
+            self.assertEqual(done_events[0]["session_id"], "qwen-session-888")
+            self.assertEqual(done_events[0]["model"], "qwen3-coder")
+
+            # DOM fallback check
+            r_dom = client.post(
+                "/browser/send/",
+                {"provider": "qwen", "message": "QWEN_DOM_MODE check", "stream": False},
+                format="json",
+            )
+            self.assertEqual(r_dom.status_code, 200, r_dom.content)
+            dom_data = r_dom.json()
+            self.assertTrue(dom_data["success"])
+            self.assertEqual(dom_data["source"], "dom-fallback")
+            self.assertIn("### Qwen Result", dom_data["message"])
+            self.assertIn("Works via DOM!", dom_data["message"])
+            self.assertEqual(dom_data["thinking"], "Qwen DOM thought")
+
+            r_stop = client.post("/browser/stop/", {"provider": "qwen"}, format="json")
+            self.assertEqual(r_stop.status_code, 200)
+            self.assertFalse(r_stop.json()["running"])
+        finally:
+            mgr.stop(provider="qwen")

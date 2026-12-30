@@ -14,20 +14,24 @@ import {
   Shield,
   Square,
 } from 'lucide-react';
-import { agentApi, browserApi, initApiBaseUrl, sessionsApi } from './api/client';
-import { ApprovalBanner } from './components/ApprovalBanner';
+import { agentApi, browserApi, initApiBaseUrl, sessionsApi, settingsApi } from './api/client';
+import { ApprovalMinimizedBar, ApprovalModal } from './components/ApprovalModal';
 import { ChangesDrawer } from './components/ChangesDrawer';
 import { HumanActionBanner } from './components/HumanActionBanner';
 import { NewSessionModal } from './components/NewSessionModal';
+import { PROVIDER_META, ProviderAvatar } from './components/ProviderAvatar';
+import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { ToolActivityGroup } from './components/ToolActivityGroup';
 import { TopBar } from './components/TopBar';
 import { WorktreeModal } from './components/WorktreeModal';
 import type {
+  AppSettings,
   BrowserStatus,
   HumanActionNotice,
   PendingApprovalBatch,
   PermissionMode,
+  ProviderId,
   SessionSummary,
   StoredMessage,
   TimelineEntry,
@@ -41,17 +45,6 @@ import {
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function ClaudeSparkIcon({ className = 'w-6 h-6' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-      <path
-        d="M12 2.5L13.7 8.4L19.1 5.6L15.8 10.7L21.5 12L15.8 13.3L19.1 18.4L13.7 15.6L12 21.5L10.3 15.6L4.9 18.4L8.2 13.3L2.5 12L8.2 10.7L4.9 5.6L10.3 8.4L12 2.5Z"
-        fill="#d97757"
-      />
-    </svg>
-  );
 }
 
 function CodeBlockWithCopy({ className, children }: { className?: string; children?: React.ReactNode }) {
@@ -84,6 +77,31 @@ function CodeBlockWithCopy({ className, children }: { className?: string; childr
         <code>{codeText}</code>
       </pre>
     </div>
+  );
+}
+
+function CopyMessageButton({ text, className = '' }: { text: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    if (!text) return;
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    });
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      title={copied ? 'کپی شد' : 'کپی پیام'}
+      aria-label={copied ? 'کپی شد' : 'کپی پیام'}
+      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-[#8f8d85] hover:text-[#eceae4] hover:bg-white/[0.06] transition-colors cursor-pointer ${className}`}
+    >
+      {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+      <span>{copied ? 'کپی شد' : 'کپی'}</span>
+    </button>
   );
 }
 
@@ -142,10 +160,60 @@ export default function App() {
   const [isRunning, setIsRunning] = useState(false);
   const [liveStatus, setLiveStatus] = useState('');
   const [pendingApproval, setPendingApproval] = useState<PendingApprovalBatch | null>(null);
+  const [approvalMinimized, setApprovalMinimized] = useState(false);
   const [humanNotice, setHumanNotice] = useState<HumanActionNotice | null>(null);
 
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => {
+    let delay = 0;
+    let jitter = 0;
+    let activeProvider: ProviderId = 'deepseek';
+    let defaultMode: PermissionMode = 'manual';
+    let maxSteps = 12;
+    try {
+      const raw = window.localStorage.getItem('circle_message_delay_seconds');
+      const parsed = raw !== null ? Number(raw) : 0;
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 300) {
+        delay = parsed;
+      }
+      const rawJitter = window.localStorage.getItem('circle_random_jitter_seconds');
+      const parsedJitter = rawJitter !== null ? Number(rawJitter) : 0;
+      if (Number.isFinite(parsedJitter) && parsedJitter >= 0 && parsedJitter <= 30) {
+        jitter = parsedJitter;
+      }
+      const savedProv = window.localStorage.getItem('circle_active_provider');
+      if (savedProv === 'qwen' || savedProv === 'deepseek') {
+        activeProvider = savedProv;
+      }
+      const savedMode = window.localStorage.getItem('circle_default_permission_mode');
+      if (
+        savedMode === 'manual' ||
+        savedMode === 'accept_edits' ||
+        savedMode === 'plan' ||
+        savedMode === 'bypass_permissions'
+      ) {
+        defaultMode = savedMode;
+      }
+      const rawSteps = window.localStorage.getItem('circle_max_steps');
+      const parsedSteps = rawSteps !== null ? Number(rawSteps) : 12;
+      if (Number.isFinite(parsedSteps) && parsedSteps >= 1 && parsedSteps <= 30) {
+        maxSteps = Math.round(parsedSteps);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return {
+      message_delay_seconds: delay,
+      random_jitter_seconds: jitter,
+      active_provider: activeProvider,
+      default_permission_mode: defaultMode,
+      max_steps: maxSteps,
+    };
+  });
+
+  const activeProvider: ProviderId = appSettings.active_provider;
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -177,7 +245,7 @@ export default function App() {
     }
   }, []);
 
-  const refreshSessions = useCallback(async (selectId?: string) => {
+  const refreshSessions = useCallback(async (selectId?: string, preferredProvider?: ProviderId) => {
     try {
       const res = await sessionsApi.list();
       setSessions(res.sessions);
@@ -187,8 +255,13 @@ export default function App() {
         if (found) setActiveSession(found);
       } else {
         setActiveSession((prev) => {
-          if (!prev) return res.sessions[0] || null;
-          return res.sessions.find((s) => s.session_id === prev.session_id) || res.sessions[0] || null;
+          if (prev) {
+            return res.sessions.find((s) => s.session_id === prev.session_id) || null;
+          }
+          if (preferredProvider) {
+            return res.sessions.find((s) => (s.provider || 'deepseek') === preferredProvider) || null;
+          }
+          return res.sessions[0] || null;
         });
       }
     } catch {
@@ -196,24 +269,30 @@ export default function App() {
     }
   }, []);
 
-  const refreshBrowserStatus = useCallback(async () => {
-    try {
-      const st = await browserApi.status('deepseek');
-      setBrowserStatus(st);
-      setBackendOnline(true);
-      if (st.running && st.needs_human_action) {
-        setHumanNotice((prev) => ({
-          reason: st.human_action_reason || 'verification_required',
-          message: prev?.message || 'نیاز به ورود یا حل کپچا در پنجره مرورگر',
-          url: st.current_url,
-          headless: st.headless,
-          pendingPrompt: prev?.pendingPrompt,
-        }));
+  const refreshBrowserStatus = useCallback(
+    async (providerOverride?: ProviderId) => {
+      const targetProvider = providerOverride || activeProvider;
+      try {
+        const st = await browserApi.status(targetProvider);
+        setBrowserStatus(st);
+        setBackendOnline(true);
+        if (st.running && st.needs_human_action) {
+          setHumanNotice((prev) => ({
+            reason: st.human_action_reason || 'verification_required',
+            message: prev?.message || 'نیاز به ورود یا حل کپچا در پنجره مرورگر',
+            url: st.current_url,
+            headless: st.headless,
+            pendingPrompt: prev?.pendingPrompt,
+          }));
+        } else {
+          setHumanNotice((prev) => (prev?.pendingPrompt ? prev : null));
+        }
+      } catch {
+        setBackendOnline(false);
       }
-    } catch {
-      setBackendOnline(false);
-    }
-  }, []);
+    },
+    [activeProvider]
+  );
 
   const loadSessionMessages = useCallback(async (sessionId: string) => {
     try {
@@ -274,9 +353,48 @@ export default function App() {
     (async () => {
       await initApiBaseUrl();
       if (!mounted) return;
+      let bootProvider: ProviderId = activeProvider;
+      try {
+        const cfg = await settingsApi.get();
+        if (mounted) {
+          const delay = Number(cfg.message_delay_seconds ?? 0);
+          const normalizedDelay = Number.isFinite(delay) && delay >= 0 ? delay : 0;
+          const jitterVal = Number(cfg.random_jitter_seconds ?? 0);
+          const normalizedJitter = Number.isFinite(jitterVal) && jitterVal >= 0 ? jitterVal : 0;
+          const normalizedProvider: ProviderId = cfg.active_provider === 'qwen' ? 'qwen' : 'deepseek';
+          const normalizedMode: PermissionMode =
+            cfg.default_permission_mode === 'accept_edits' ||
+            cfg.default_permission_mode === 'plan' ||
+            cfg.default_permission_mode === 'bypass_permissions'
+              ? cfg.default_permission_mode
+              : 'manual';
+          const stepsVal = Number(cfg.max_steps ?? 12);
+          const normalizedSteps = Number.isFinite(stepsVal) && stepsVal >= 1 && stepsVal <= 30 ? Math.round(stepsVal) : 12;
+          bootProvider = normalizedProvider;
+          setAppSettings({
+            message_delay_seconds: normalizedDelay,
+            random_jitter_seconds: normalizedJitter,
+            active_provider: normalizedProvider,
+            default_permission_mode: normalizedMode,
+            max_steps: normalizedSteps,
+          });
+          try {
+            window.localStorage.setItem('circle_message_delay_seconds', String(normalizedDelay));
+            window.localStorage.setItem('circle_random_jitter_seconds', String(normalizedJitter));
+            window.localStorage.setItem('circle_active_provider', normalizedProvider);
+            window.localStorage.setItem('circle_default_permission_mode', normalizedMode);
+            window.localStorage.setItem('circle_max_steps', String(normalizedSteps));
+          } catch {
+            // Ignore storage access errors
+          }
+        }
+      } catch {
+        // Backend may still be booting
+      }
+      if (!mounted) return;
       await Promise.all([
-        refreshSessions(),
-        refreshBrowserStatus(),
+        refreshSessions(undefined, bootProvider),
+        refreshBrowserStatus(bootProvider),
         sessionsApi
           .listTools()
           .then((r) => setToolCount(r.count))
@@ -286,7 +404,7 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [refreshSessions, refreshBrowserStatus]);
+  }, []);
 
   // Periodic browser health polling when idle
   useEffect(() => {
@@ -313,10 +431,11 @@ export default function App() {
   // ------------------------------------------------------------------
   // Browser Controls
   // ------------------------------------------------------------------
-  const handleStartBrowser = async (headless: boolean) => {
+  const handleStartBrowser = async (headless: boolean, providerOverride?: ProviderId) => {
     setBrowserBusy(true);
+    const targetProv = providerOverride || activeProvider;
     try {
-      const st = await browserApi.start(headless, 'deepseek');
+      const st = await browserApi.start(headless, targetProv);
       setBrowserStatus(st);
       if (st.logged_in && !st.needs_human_action) {
         setHumanNotice(null);
@@ -347,7 +466,7 @@ export default function App() {
   const handleStopBrowser = async () => {
     setBrowserBusy(true);
     try {
-      const st = await browserApi.stop('deepseek');
+      const st = await browserApi.stop(activeProvider);
       setBrowserStatus(st);
     } finally {
       setBrowserBusy(false);
@@ -521,6 +640,7 @@ export default function App() {
 
       if (eventName === 'approval_required') {
         setLiveStatus('در انتظار تایید شما...');
+        setApprovalMinimized(false);
         setPendingApproval(data as unknown as PendingApprovalBatch);
         return;
       }
@@ -592,10 +712,12 @@ export default function App() {
 
     // Auto-create a project-free General Chat if no session is active yet!
     let targetSession = activeSession;
+    const runProvider: ProviderId = targetSession?.provider || activeProvider;
     if (!targetSession) {
       const newId = `session_${Math.random().toString(36).slice(2, 11)}`;
       const created = await sessionsApi.createOrUpdate({
         session_id: newId,
+        provider: activeProvider,
         project_path: '',
         project_name: '',
         permission_mode: 'manual',
@@ -606,10 +728,10 @@ export default function App() {
       await refreshSessions(created.session_id);
     }
 
-    if (!browserStatus?.running) {
+    if (!browserStatus?.running || browserStatus.provider !== runProvider) {
       setBrowserBusy(true);
       try {
-        const st = await browserApi.start(false, 'deepseek');
+        const st = await browserApi.start(false, runProvider);
         setBrowserStatus(st);
         if (st.needs_human_action || !st.logged_in) {
           lastPromptRef.current = message;
@@ -665,7 +787,7 @@ export default function App() {
         {
           session_id: targetSession.session_id,
           message,
-          provider: 'deepseek',
+          provider: runProvider,
         },
         handleAgentSseEvent,
         controller.signal
@@ -686,7 +808,7 @@ export default function App() {
       setIsRunning(false);
       setLiveStatus('');
       abortRef.current = null;
-      void refreshBrowserStatus();
+      void refreshBrowserStatus(runProvider);
       void refreshDiffBadge(targetSession);
     }
   };
@@ -696,6 +818,7 @@ export default function App() {
   ) => {
     if (!pendingApproval || isRunning) return;
     const batch = pendingApproval;
+    const runProvider: ProviderId = activeSession?.provider || activeProvider;
     setPendingApproval(null);
     setIsRunning(true);
 
@@ -706,7 +829,7 @@ export default function App() {
       await agentApi.approve(
         {
           session_id: batch.session_id,
-          provider: 'deepseek',
+          provider: runProvider,
           decisions,
           executed_so_far: batch.executed_so_far || [],
         },
@@ -735,17 +858,131 @@ export default function App() {
 
   const handleStopRun = async () => {
     abortRef.current?.abort();
-    await browserApi.stopGeneration('deepseek').catch(() => {});
+    const targetId = activeAssistantEntryIdRef.current;
+    if (targetId) {
+      setTimeline((prev) => prev.filter((item) => item.id !== targetId || item.text || item.thinking));
+      activeAssistantEntryIdRef.current = null;
+    }
+    await browserApi.stopGeneration(activeSession?.provider || activeProvider).catch(() => {});
     setIsRunning(false);
     setLiveStatus('');
   };
 
+  const applyActiveProvider = async (nextProvider: ProviderId, persistToBackend = true) => {
+    if (persistToBackend) {
+      try {
+        const updated = await settingsApi.update({ active_provider: nextProvider });
+        const normalizedProv: ProviderId = updated.active_provider === 'qwen' ? 'qwen' : 'deepseek';
+        setAppSettings((prev) => ({
+          ...prev,
+          message_delay_seconds: Number(updated.message_delay_seconds ?? prev.message_delay_seconds ?? 0),
+          random_jitter_seconds: Number(updated.random_jitter_seconds ?? prev.random_jitter_seconds ?? 0),
+          active_provider: normalizedProv,
+          default_permission_mode: updated.default_permission_mode || prev.default_permission_mode,
+          max_steps: Number(updated.max_steps ?? prev.max_steps ?? 12),
+        }));
+      } catch {
+        setAppSettings((prev) => ({ ...prev, active_provider: nextProvider }));
+      }
+    } else {
+      setAppSettings((prev) => ({ ...prev, active_provider: nextProvider }));
+    }
+    try {
+      window.localStorage.setItem('circle_active_provider', nextProvider);
+    } catch {
+      // Ignore storage access errors
+    }
+    void refreshBrowserStatus(nextProvider);
+  };
+
+  const handleSwitchProvider = async (nextProvider: ProviderId) => {
+    if (isRunning || nextProvider === activeProvider) return;
+    setHumanNotice(null);
+    await applyActiveProvider(nextProvider, true);
+
+    if (activeSession && (activeSession.provider || 'deepseek') !== nextProvider) {
+      // If active session is an unused placeholder, re-tag it to the new provider; otherwise open fresh canvas
+      if (timeline.length === 0 && activeSession.session_id.startsWith('session_')) {
+        const updated = await sessionsApi.createOrUpdate({
+          session_id: activeSession.session_id,
+          provider: nextProvider,
+          project_path: activeSession.project_path,
+          project_name: activeSession.project_name,
+          permission_mode: activeSession.permission_mode,
+          is_worktree_enabled: activeSession.is_worktree_enabled,
+        });
+        setActiveSession(updated);
+        void refreshSessions(updated.session_id);
+      } else {
+        setActiveSession(null);
+        setTimeline([]);
+        setPendingApproval(null);
+      }
+    }
+  };
+
+  const handleSelectSession = (session: SessionSummary) => {
+    setActiveSession(session);
+    const sessionProv: ProviderId = session.provider === 'qwen' ? 'qwen' : 'deepseek';
+    if (sessionProv !== activeProvider) {
+      void applyActiveProvider(sessionProv, true);
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    const prevProvider = activeProvider;
+    const updated = await settingsApi.update(next);
+    const normalizedDelay = Number(updated.message_delay_seconds ?? next.message_delay_seconds ?? 0);
+    const normalizedJitter = Number(updated.random_jitter_seconds ?? next.random_jitter_seconds ?? 0);
+    const normalizedProv: ProviderId = updated.active_provider === 'qwen' ? 'qwen' : 'deepseek';
+    const normalizedMode: PermissionMode = updated.default_permission_mode || next.default_permission_mode || 'manual';
+    const normalizedSteps = Number(updated.max_steps ?? next.max_steps ?? 12);
+    setAppSettings({
+      message_delay_seconds: normalizedDelay,
+      random_jitter_seconds: normalizedJitter,
+      active_provider: normalizedProv,
+      default_permission_mode: normalizedMode,
+      max_steps: normalizedSteps,
+    });
+    try {
+      window.localStorage.setItem('circle_message_delay_seconds', String(normalizedDelay));
+      window.localStorage.setItem('circle_random_jitter_seconds', String(normalizedJitter));
+      window.localStorage.setItem('circle_active_provider', normalizedProv);
+      window.localStorage.setItem('circle_default_permission_mode', normalizedMode);
+      window.localStorage.setItem('circle_max_steps', String(normalizedSteps));
+    } catch {
+      // Ignore storage access errors
+    }
+    if (normalizedProv !== prevProvider) {
+      void refreshBrowserStatus(normalizedProv);
+      if (activeSession && (activeSession.provider || 'deepseek') !== normalizedProv) {
+        if (timeline.length === 0 && activeSession.session_id.startsWith('session_')) {
+          const updatedSess = await sessionsApi.createOrUpdate({
+            session_id: activeSession.session_id,
+            provider: normalizedProv,
+            project_path: activeSession.project_path,
+            project_name: activeSession.project_name,
+            permission_mode: activeSession.permission_mode,
+            is_worktree_enabled: activeSession.is_worktree_enabled,
+          });
+          setActiveSession(updatedSess);
+          void refreshSessions(updatedSess.session_id);
+        } else {
+          setActiveSession(null);
+          setTimeline([]);
+          setPendingApproval(null);
+        }
+      }
+    }
+  };
+
   const handleVerifyAndResumeHumanAction = async (switchBackToHeadless: boolean) => {
     setBrowserBusy(true);
+    const targetProvider = activeSession?.provider || activeProvider;
     try {
-      let st = await browserApi.status('deepseek');
+      let st = await browserApi.status(targetProvider);
       if (switchBackToHeadless && st.logged_in && !st.needs_human_action) {
-        st = await browserApi.start(true, 'deepseek');
+        st = await browserApi.start(true, targetProvider);
       }
       setBrowserStatus(st);
 
@@ -781,14 +1018,15 @@ export default function App() {
     const newId = `session_${Math.random().toString(36).slice(2, 11)}`;
     const created = await sessionsApi.createOrUpdate({
       session_id: newId,
+      provider: activeProvider,
       ...data,
     });
     await refreshSessions(created.session_id);
     setActiveSession(created);
     setTimeline([]);
     setPendingApproval(null);
-    if (browserStatus?.running && browserStatus.logged_in) {
-      await browserApi.newChat('deepseek').catch(() => {});
+    if (browserStatus?.running && browserStatus.provider === activeProvider && browserStatus.logged_in) {
+      await browserApi.newChat(activeProvider).catch(() => {});
     }
   };
 
@@ -796,7 +1034,7 @@ export default function App() {
     await handleCreateSession({
       project_path: projectPath,
       project_name: projectName,
-      permission_mode: activeSession?.permission_mode || 'manual',
+      permission_mode: activeSession?.permission_mode || appSettings.default_permission_mode || 'manual',
       is_worktree_enabled: true,
     });
   };
@@ -881,7 +1119,10 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="hidden sm:inline text-[11px] text-[#8f8d85]">DeepSeek Web</span>
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[#8f8d85]">
+            <ProviderAvatar provider={activeSession?.provider || activeProvider} size="xs" />
+            <span>{PROVIDER_META[activeSession?.provider || activeProvider].name}</span>
+          </span>
 
           {isRunning ? (
             <button
@@ -913,16 +1154,19 @@ export default function App() {
       <Sidebar
         sessions={sessions}
         activeSessionId={activeSession?.session_id || null}
+        activeProvider={activeProvider}
         backendOnline={backendOnline}
         browserStatus={browserStatus}
         toolCount={toolCount}
+        messageDelaySeconds={appSettings.message_delay_seconds}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
-        onSelectSession={(s) => setActiveSession(s)}
+        onSelectSession={handleSelectSession}
         onNewSessionClick={() => setNewSessionOpen(true)}
         onNewChatInProject={(p, n) => void handleNewChatInProject(p, n)}
         onDeleteSession={handleDeleteSession}
-        onOpenVisibleBrowser={() => void handleStartBrowser(false)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onSwitchProvider={(p) => void handleSwitchProvider(p)}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -945,7 +1189,7 @@ export default function App() {
             {/* Main Canvas */}
             {!activeSession ? (
               <main className="flex-1 flex flex-col items-center justify-center px-6 text-center">
-                <ClaudeSparkIcon className="w-10 h-10 mb-4" />
+                <ProviderAvatar provider={activeProvider} size="lg" className="mb-4" />
                 <h1 dir="rtl" className="font-claude-serif text-2xl text-[#eceae4] mb-2">
                   به Circle خوش اومدی
                 </h1>
@@ -965,7 +1209,7 @@ export default function App() {
               <main className="flex-1 flex flex-col items-center justify-center px-4 md:px-8 pb-16">
                 <div className="w-full max-w-3xl space-y-6">
                   <div className="flex flex-col items-center text-center space-y-3">
-                    <ClaudeSparkIcon className="w-9 h-9" />
+                    <ProviderAvatar provider={activeSession.provider || activeProvider} size="lg" />
                     <h1 dir="rtl" className="font-claude-serif text-[26px] text-[#eceae4] font-normal tracking-tight">
                       {hasProject ? (
                         <>
@@ -1037,12 +1281,15 @@ export default function App() {
 
                         if (entry.kind === 'user') {
                           return (
-                            <div key={entry.id} className="flex justify-end">
+                            <div key={entry.id} className="group flex flex-col items-end gap-1">
                               <div
                                 dir="auto"
                                 className="max-w-[82%] rounded-2xl bg-[#30302e] border border-white/[0.06] px-4 py-3 text-[14.5px] text-[#eceae4] whitespace-pre-wrap leading-relaxed"
                               >
                                 {entry.text}
+                              </div>
+                              <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity px-1">
+                                <CopyMessageButton text={entry.text} />
                               </div>
                             </div>
                           );
@@ -1055,40 +1302,54 @@ export default function App() {
                           return null;
                         }
 
+                        const msgProvider: ProviderId =
+                          (entry.model || '').toLowerCase().includes('qwen')
+                            ? 'qwen'
+                            : (entry.model || '').toLowerCase().includes('deepseek')
+                            ? 'deepseek'
+                            : activeSession?.provider || activeProvider;
+
                         return (
-                          <div key={entry.id} className="space-y-2">
+                          <div key={entry.id} className="group space-y-2">
                             <div className="flex items-start gap-3">
-                              <div className="pt-1 shrink-0">
-                                <ClaudeSparkIcon className="w-5 h-5" />
+                              <div className="pt-0.5 shrink-0">
+                                <ProviderAvatar provider={msgProvider} size="sm" />
                               </div>
                               <div className="flex-1 min-w-0">
                                 {entry.thinking && (
                                   <ThinkingBlock text={entry.thinking} streaming={entry.streaming && !cleanText} />
                                 )}
                                 {cleanText ? (
-                                  <div dir="auto" className="claude-prose">
-                                    <ReactMarkdown
-                                      remarkPlugins={[remarkGfm]}
-                                      components={{
-                                        pre({ children }) {
-                                          return <>{children}</>;
-                                        },
-                                        code({ className, children, ...props }) {
-                                          const isBlock = Boolean(className) || String(children).includes('\n');
-                                          if (isBlock) {
-                                            return <CodeBlockWithCopy className={className}>{children}</CodeBlockWithCopy>;
-                                          }
-                                          return (
-                                            <code className={className} {...props}>
-                                              {children}
-                                            </code>
-                                          );
-                                        },
-                                      }}
-                                    >
-                                      {cleanText}
-                                    </ReactMarkdown>
-                                  </div>
+                                  <>
+                                    <div dir="auto" className="claude-prose">
+                                      <ReactMarkdown
+                                        remarkPlugins={[remarkGfm]}
+                                        components={{
+                                          pre({ children }) {
+                                            return <>{children}</>;
+                                          },
+                                          code({ className, children, ...props }) {
+                                            const isBlock = Boolean(className) || String(children).includes('\n');
+                                            if (isBlock) {
+                                              return <CodeBlockWithCopy className={className}>{children}</CodeBlockWithCopy>;
+                                            }
+                                            return (
+                                              <code className={className} {...props}>
+                                                {children}
+                                              </code>
+                                            );
+                                          },
+                                        }}
+                                      >
+                                        {cleanText}
+                                      </ReactMarkdown>
+                                    </div>
+                                    {!entry.streaming && (
+                                      <div className="mt-1.5 flex items-center gap-1 opacity-65 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                                        <CopyMessageButton text={cleanText} />
+                                      </div>
+                                    )}
+                                  </>
                                 ) : entry.streaming ? (
                                   <div dir="rtl" className="inline-flex items-center gap-2 text-xs text-[#a8a69e] py-1">
                                     <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757]" />
@@ -1122,12 +1383,10 @@ export default function App() {
                     />
                   )}
 
-                  {pendingApproval && (
-                    <ApprovalBanner
+                  {pendingApproval && approvalMinimized && (
+                    <ApprovalMinimizedBar
                       batch={pendingApproval}
-                      worktreeBranch={activeSession?.is_worktree_enabled ? activeSession.worktree_branch : undefined}
-                      disabled={isRunning}
-                      onSubmitDecisions={handleApprovalDecisions}
+                      onExpand={() => setApprovalMinimized(false)}
                     />
                   )}
 
@@ -1151,6 +1410,7 @@ export default function App() {
       <NewSessionModal
         open={newSessionOpen}
         defaultPath={activeSession?.project_path || ''}
+        defaultMode={appSettings.default_permission_mode}
         onClose={() => setNewSessionOpen(false)}
         onCreate={handleCreateSession}
       />
@@ -1163,6 +1423,25 @@ export default function App() {
           void refreshSessions(activeSession?.session_id);
           setDiffRefreshTrigger((n) => n + 1);
         }}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={appSettings}
+        browserStatus={browserStatus}
+        browserBusy={browserBusy}
+        onClose={() => setSettingsOpen(false)}
+        onSave={handleSaveSettings}
+        onOpenVisibleBrowser={(prov) => void handleStartBrowser(false, prov)}
+      />
+
+      <ApprovalModal
+        batch={pendingApproval}
+        worktreeBranch={activeSession?.is_worktree_enabled ? activeSession.worktree_branch : undefined}
+        disabled={isRunning}
+        minimized={approvalMinimized}
+        onMinimize={() => setApprovalMinimized(true)}
+        onSubmitDecisions={handleApprovalDecisions}
       />
     </div>
   );

@@ -1,7 +1,9 @@
 export type PermissionMode = 'manual' | 'accept_edits' | 'plan' | 'bypass_permissions';
+export type ProviderId = 'deepseek' | 'qwen';
 
 export interface SessionSummary {
   session_id: string;
+  provider?: ProviderId;
   title?: string;
   project_path: string;
   project_name: string;
@@ -133,6 +135,14 @@ export interface RegisteredTool {
   description: string;
   category: string;
   parameters: Record<string, unknown>;
+}
+
+export interface AppSettings {
+  message_delay_seconds: number;
+  random_jitter_seconds: number;
+  active_provider: ProviderId;
+  default_permission_mode: PermissionMode;
+  max_steps: number;
 }
 
 declare global {

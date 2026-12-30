@@ -191,7 +191,7 @@ class SessionAndWorkspaceTests(TestCase):
 
     def test_resolve_workspace_tool_params_resolves_relative_bash_cwd(self):
         params = resolve_workspace_tool_params("bash", {"command": "echo hi", "cwd": "sub/dir"}, self.project_path)
-        expected = os.path.normpath(os.path.join(self.project_path, "sub/dir"))
+        expected = os.path.realpath(os.path.join(self.project_path, "sub/dir"))
         self.assertEqual(params["cwd"], expected)
 
     def test_session_mode_update_validates_mode_and_uses_effective_path(self):

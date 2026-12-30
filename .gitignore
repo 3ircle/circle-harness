@@ -16,6 +16,7 @@ __pycache__/
 .env
 .env.*
 .circle_secret_key
+circle_settings.json
 
 # Django
 *.log

@@ -5,6 +5,7 @@ import type { PermissionMode } from '../types';
 interface NewSessionModalProps {
   open: boolean;
   defaultPath?: string;
+  defaultMode?: PermissionMode;
   onClose: () => void;
   onCreate: (data: {
     project_path: string;
@@ -21,12 +22,18 @@ const MODES: Array<{ value: PermissionMode; title: string; desc: string }> = [
   { value: 'bypass_permissions', title: 'Bypass', desc: 'اجرای خودکار همه ابزارها' },
 ];
 
-export function NewSessionModal({ open, defaultPath = '', onClose, onCreate }: NewSessionModalProps) {
+export function NewSessionModal({
+  open,
+  defaultPath = '',
+  defaultMode = 'manual',
+  onClose,
+  onCreate,
+}: NewSessionModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [chatKind, setChatKind] = useState<'project' | 'general'>('project');
   const [projectPath, setProjectPath] = useState(defaultPath);
   const [projectName, setProjectName] = useState('');
-  const [mode, setMode] = useState<PermissionMode>('manual');
+  const [mode, setMode] = useState<PermissionMode>(defaultMode);
   const [worktreeEnabled, setWorktreeEnabled] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -38,13 +45,14 @@ export function NewSessionModal({ open, defaultPath = '', onClose, onCreate }: N
       setError('');
       setChatKind('general');
       setProjectPath(defaultPath);
+      setMode(defaultMode);
       const inferred = defaultPath ? defaultPath.split(/[\\/]/).filter(Boolean).pop() || '' : '';
       setProjectName(inferred);
       el.showModal();
     } else if (!open && el.open) {
       el.close();
     }
-  }, [open, defaultPath]);
+  }, [open, defaultPath, defaultMode]);
 
   // Fallback light-dismiss for runtimes without native `closedby="any"` support
   useEffect(() => {

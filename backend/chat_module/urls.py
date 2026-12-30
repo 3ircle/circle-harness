@@ -4,6 +4,7 @@ from . import views
 urlpatterns = [
     re_path(r'^agent/run/?$', views.AgentRunView.as_view(), name='agent-run'),
     re_path(r'^agent/approve/?$', views.AgentApproveView.as_view(), name='agent-approve'),
+    re_path(r'^settings/?$', views.AppSettingsView.as_view(), name='app-settings'),
     re_path(r'^tools/?$', views.ToolListView.as_view(), name='tool-list'),
     re_path(r'^sessions/?$', views.SessionCreateOrUpdateView.as_view(), name='session-create'),
     re_path(r'^sessions/(?P<session_id>[\w\-]+)/messages/?$', views.SessionMessagesView.as_view(), name='session-messages'),

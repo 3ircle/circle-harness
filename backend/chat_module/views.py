@@ -10,11 +10,13 @@ from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 from rest_framework import status
 from .models import ChatSession, ChatMessage
+from .app_settings import SUPPORTED_PROVIDERS, get_active_provider, get_app_settings, update_app_settings
 from .serializers import (
     ChatSessionSerializer,
     ChatMessageSerializer,
     AgentRunSerializer,
     AgentApproveSerializer,
+    AppSettingsSerializer,
 )
 from .agent_loop import AgentOrchestrator
 from utils_module.utils import build_system_prompt, get_default_environment
@@ -97,6 +99,7 @@ class SessionDetailView(generics.GenericAPIView):
                     "exists": True,
                     "session": {
                         "session_id": session.session_id,
+                        "provider": session.provider or "deepseek",
                         "project_path": session.project_path,
                         "project_name": session.project_name,
                         "os": session.os,
@@ -172,6 +175,29 @@ class SessionMessagesView(generics.GenericAPIView):
         )
 
 
+class AppSettingsView(generics.GenericAPIView):
+    """
+    Reads or updates global Circle Harness runtime settings (such as message_delay_seconds).
+    GET  /chat/settings/
+    POST /chat/settings/
+    PATCH /chat/settings/
+    """
+
+    serializer_class = AppSettingsSerializer
+
+    def get(self, request, *args, **kwargs):
+        return Response(get_app_settings(), status=status.HTTP_200_OK)
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updated = update_app_settings(serializer.validated_data)
+        return Response(updated, status=status.HTTP_200_OK)
+
+    def patch(self, request, *args, **kwargs):
+        return self.post(request, *args, **kwargs)
+
+
 class ToolListView(generics.GenericAPIView):
     """
     Lists all registered tools and their schemas for the desktop UI.
@@ -229,8 +255,9 @@ class AgentRunView(generics.GenericAPIView):
                 provider_name=data.get("provider", "deepseek"),
                 attach_system_prompt=data.get("attach_system_prompt"),
                 new_chat=data.get("new_chat", False),
-                max_steps=data.get("max_steps", 12),
+                max_steps=data.get("max_steps"),
                 timeout=data.get("timeout", 180.0),
+                message_delay_seconds=data.get("message_delay_seconds"),
             ):
                 yield _sse_pack(ev_name, ev_data)
 
@@ -263,8 +290,9 @@ class AgentApproveView(generics.GenericAPIView):
                 decisions=data["decisions"],
                 executed_so_far=data.get("executed_so_far", []),
                 provider_name=data.get("provider", "deepseek"),
-                max_steps=data.get("max_steps", 12),
+                max_steps=data.get("max_steps"),
                 timeout=data.get("timeout", 180.0),
+                message_delay_seconds=data.get("message_delay_seconds"),
             ):
                 yield _sse_pack(ev_name, ev_data)
 
@@ -293,6 +321,7 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
             items.append(
                 {
                     "session_id": s.session_id,
+                    "provider": s.provider or "deepseek",
                     "title": title,
                     "project_path": s.project_path,
                     "project_name": s.project_name,
@@ -323,6 +352,14 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
         project_name = data.get("project_name", "").strip()
         permission_mode = _safe_permission_mode(data.get("permission_mode", "bypass_permissions").strip()).value
         existing_session = ChatSession.objects.filter(session_id=session_id).first()
+
+        raw_provider = str(data.get("provider") or "").strip().lower()
+        if raw_provider in SUPPORTED_PROVIDERS:
+            provider = raw_provider
+        elif existing_session and existing_session.provider:
+            provider = existing_session.provider
+        else:
+            provider = get_active_provider()
 
         # Preserve existing worktree state if caller omitted is_worktree_enabled on update
         if "is_worktree_enabled" in data:
@@ -395,6 +432,7 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
         session, created = ChatSession.objects.update_or_create(
             session_id=session_id,
             defaults={
+                "provider": provider,
                 "project_path": project_path,
                 "project_name": project_name,
                 "os": env_os,
@@ -417,6 +455,7 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
                 "status": "created" if created else "updated",
                 "exists": True,
                 "session_id": session.session_id,
+                "provider": session.provider or "deepseek",
                 "project_path": session.project_path,
                 "project_name": session.project_name,
                 "permission_mode": session.permission_mode,

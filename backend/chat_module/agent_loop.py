@@ -1,5 +1,8 @@
 import json
+import math
 import os
+import random
+import time
 from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from providers_module.base import Attachment
@@ -10,6 +13,11 @@ from tools_module.parser import parse_tool_calls
 from tools_module.path_utils import resolve_within_workspace
 from utils_module.worktree import WorktreeManager
 
+from .app_settings import (
+    get_default_max_steps,
+    get_message_delay_seconds,
+    get_random_jitter_seconds,
+)
 from .models import ChatMessage, ChatSession
 
 
@@ -253,6 +261,42 @@ class AgentOrchestrator:
 
         return executed_items, approval_items, chat_reply_blocks
 
+    def _wait_message_delay(
+        self,
+        delay_seconds: float,
+        session_id: str,
+        step: int,
+    ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
+        """
+        Pauses for `delay_seconds` before dispatching a message to the web provider,
+        emitting live countdown status events so the UI remains responsive and transparent.
+        """
+        if delay_seconds <= 0:
+            return
+
+        deadline = time.monotonic() + delay_seconds
+        last_announced_sec: Optional[int] = None
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+
+            sec_display = max(1, int(math.ceil(remaining)))
+            if sec_display != last_announced_sec:
+                last_announced_sec = sec_display
+                yield (
+                    "status",
+                    {
+                        "message": f"تاخیر قبل از ارسال پیام ({sec_display} ثانیه)...",
+                        "session_id": session_id,
+                        "step": step,
+                        "delay_remaining": round(remaining, 2),
+                    },
+                )
+
+            time.sleep(min(0.25, remaining))
+
     def _run_loop(
         self,
         *,
@@ -262,21 +306,32 @@ class AgentOrchestrator:
         provider_name: str = "deepseek",
         initial_attachments: Optional[List[Attachment]] = None,
         new_chat: bool = False,
-        max_steps: int = 12,
+        max_steps: Optional[int] = None,
         timeout: float = 180.0,
         start_step: int = 1,
+        message_delay_seconds: Optional[float] = None,
     ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
         """Core multi-step loop shared by initial user prompts and post-approval resumptions."""
         project_path = chat_session.effective_path if chat_session else ""
         mode = chat_session.permission_mode if chat_session else PermissionMode.MANUAL.value
+        effective_max_steps = int(max_steps) if max_steps is not None else get_default_max_steps()
 
         current_prompt = initial_prompt
         current_attachments = initial_attachments
         should_open_new_chat = new_chat
         final_assistant_text = ""
 
-        for step in range(start_step, start_step + max_steps):
+        for step in range(start_step, start_step + effective_max_steps):
             yield ("turn_start", {"step": step, "session_id": session_id})
+
+            if message_delay_seconds is not None:
+                effective_delay = float(message_delay_seconds)
+            else:
+                base_delay = get_message_delay_seconds()
+                jitter = get_random_jitter_seconds()
+                effective_delay = base_delay + (random.uniform(0.0, jitter) if jitter > 0 else 0.0)
+            if effective_delay > 0:
+                yield from self._wait_message_delay(effective_delay, session_id, step)
 
             # Stream one assistant turn from the browser provider
             assistant_text = ""
@@ -461,7 +516,7 @@ class AgentOrchestrator:
             "run_complete",
             {
                 "session_id": session_id,
-                "steps_executed": max_steps,
+                "steps_executed": effective_max_steps,
                 "final_message": final_assistant_text,
                 "max_steps_reached": True,
                 "worktree_status": _get_worktree_summary(chat_session),
@@ -476,8 +531,9 @@ class AgentOrchestrator:
         provider_name: str = "deepseek",
         attach_system_prompt: Optional[bool] = None,
         new_chat: bool = False,
-        max_steps: int = 12,
+        max_steps: Optional[int] = None,
         timeout: float = 180.0,
+        message_delay_seconds: Optional[float] = None,
     ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
         """Entry point when the user sends a prompt from the desktop UI."""
         chat_session = ChatSession.objects.filter(session_id=session_id).first() if session_id else None
@@ -538,6 +594,7 @@ class AgentOrchestrator:
             max_steps=max_steps,
             timeout=timeout,
             start_step=1,
+            message_delay_seconds=message_delay_seconds,
         )
 
     def resume_after_approval(
@@ -547,8 +604,9 @@ class AgentOrchestrator:
         decisions: List[Dict[str, Any]],
         executed_so_far: Optional[List[Dict[str, Any]]] = None,
         provider_name: str = "deepseek",
-        max_steps: int = 12,
+        max_steps: Optional[int] = None,
         timeout: float = 180.0,
+        message_delay_seconds: Optional[float] = None,
     ) -> Generator[Tuple[str, Dict[str, Any]], None, None]:
         """
         Executes approved tools (using single-use server tickets), records denied tools,
@@ -682,4 +740,5 @@ class AgentOrchestrator:
             max_steps=max_steps,
             timeout=timeout,
             start_step=1,
+            message_delay_seconds=message_delay_seconds,
         )

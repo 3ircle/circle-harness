@@ -1,8 +1,9 @@
 import json
 import os
 import tempfile
+import time
 from typing import Any, Dict, List, Optional
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from providers_module.base import (
@@ -449,3 +450,112 @@ class Phase2AgentLoopTests(TestCase):
         self.assertEqual(len(diff_data["files"]), 1)
         self.assertEqual(diff_data["files"][0]["path"], "hello.py")
         self.assertIn("+MSG = 'changed'", diff_data["files"][0]["diff"])
+
+    def test_app_settings_api_and_message_delay_applied_in_agent_loop(self):
+        with tempfile.TemporaryDirectory() as settings_dir:
+            with override_settings(DATA_DIR=settings_dir):
+                # 1. Default settings should be 0 and deepseek
+                get_res = self.client.get("/chat/settings/")
+                self.assertEqual(get_res.status_code, 200)
+                self.assertEqual(get_res.json()["message_delay_seconds"], 0.0)
+                self.assertEqual(get_res.json()["active_provider"], "deepseek")
+
+                # 2. Invalid negative, >300 delay, or unknown provider should be rejected
+                bad_neg = self.client.post("/chat/settings/", {"message_delay_seconds": -2}, format="json")
+                self.assertEqual(bad_neg.status_code, 400)
+                bad_high = self.client.post("/chat/settings/", {"message_delay_seconds": 999}, format="json")
+                self.assertEqual(bad_high.status_code, 400)
+                bad_prov = self.client.post("/chat/settings/", {"active_provider": "unknown_ai"}, format="json")
+                self.assertEqual(bad_prov.status_code, 400)
+
+                # 3. Update persisted settings (delay, jitter, provider, default mode, max_steps)
+                upd_res = self.client.post(
+                    "/chat/settings/",
+                    {
+                        "message_delay_seconds": 0.35,
+                        "random_jitter_seconds": 0.0,
+                        "active_provider": "qwen",
+                        "default_permission_mode": "manual",
+                        "max_steps": 15,
+                    },
+                    format="json",
+                )
+                self.assertEqual(upd_res.status_code, 200)
+                self.assertEqual(upd_res.json()["message_delay_seconds"], 0.35)
+                self.assertEqual(upd_res.json()["random_jitter_seconds"], 0.0)
+                self.assertEqual(upd_res.json()["active_provider"], "qwen")
+                self.assertEqual(upd_res.json()["default_permission_mode"], "manual")
+                self.assertEqual(upd_res.json()["max_steps"], 15)
+
+                get_again = self.client.get("/chat/settings/")
+                self.assertEqual(get_again.json()["message_delay_seconds"], 0.35)
+                self.assertEqual(get_again.json()["active_provider"], "qwen")
+                self.assertEqual(get_again.json()["max_steps"], 15)
+
+                # Sessions created without explicit provider inherit active_provider ("qwen")
+                sess_res = self.client.post(
+                    "/chat/sessions/",
+                    {
+                        "session_id": "sess_qwen_inherited",
+                        "project_path": "",
+                        "project_name": "",
+                    },
+                    format="json",
+                )
+                self.assertEqual(sess_res.status_code, 200)
+                self.assertEqual(sess_res.json()["provider"], "qwen")
+
+                # 4. Run a 2-step agent loop and confirm delay fires before each step with status SSE event
+                self.client.post(
+                    "/chat/sessions/",
+                    {
+                        "session_id": "sess_delay_test",
+                        "project_path": self.root,
+                        "project_name": "delay_proj",
+                        "permission_mode": "manual",
+                        "is_worktree_enabled": False,
+                    },
+                    format="json",
+                )
+                fake = _ScriptedFakeProvider(
+                    [
+                        {
+                            "session_id": "ds-delay-1",
+                            "content": '```json\n{"tool": "list_dir", "params": {"path": "."}}\n```',
+                        },
+                        {
+                            "session_id": "ds-delay-1",
+                            "content": "All done after delay!",
+                        },
+                    ]
+                )
+                mgr = ProviderManager.get_instance()
+                mgr.register_provider_class("fake_agent_provider", _ScriptedFakeProvider)
+                mgr.set_provider_instance("fake_agent_provider", fake)
+
+                t0 = time.monotonic()
+                run_res = self.client.post(
+                    "/chat/agent/run/",
+                    {
+                        "session_id": "sess_delay_test",
+                        "message": "Check dir",
+                        "provider": "fake_agent_provider",
+                    },
+                    format="json",
+                    HTTP_ACCEPT="text/event-stream",
+                )
+                self.assertEqual(run_res.status_code, 200)
+                events = _parse_sse_stream(run_res.streaming_content)
+                elapsed = time.monotonic() - t0
+
+                # Two turns * 0.35s delay => should take at least ~0.6s
+                self.assertGreaterEqual(elapsed, 0.55)
+
+                delay_statuses = [
+                    e["data"]
+                    for e in events
+                    if e["event"] == "status" and "delay_remaining" in (e["data"] or {})
+                ]
+                self.assertGreaterEqual(len(delay_statuses), 2)
+                steps_delayed = {d["step"] for d in delay_statuses}
+                self.assertEqual(steps_delayed, {1, 2})

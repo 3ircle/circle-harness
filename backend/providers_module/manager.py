@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Type
 
 from .base import Attachment, BaseChatProvider, BrowserStatus, ChatResponse, StreamChunk
 from .deepseek_browser import DeepSeekBrowserProvider
+from .qwen_browser import QwenBrowserProvider
 
 
 class ProviderManager:
@@ -25,6 +26,7 @@ class ProviderManager:
 
     _registry: Dict[str, Type[BaseChatProvider]] = {
         "deepseek": DeepSeekBrowserProvider,
+        "qwen": QwenBrowserProvider,
     }
 
     def __init__(self) -> None:

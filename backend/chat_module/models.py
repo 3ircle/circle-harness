@@ -3,9 +3,10 @@ from django.db import models
 
 class ChatSession(models.Model):
     """
-    Represents a DeepSeek chat session linked to a local project workspace.
+    Represents a chat session (DeepSeek, Qwen, etc.) linked to a local project workspace.
     """
     session_id = models.CharField(max_length=255, unique=True, db_index=True, verbose_name="Session ID")
+    provider = models.CharField(max_length=50, blank=True, default="deepseek", verbose_name="Provider")
     project_path = models.CharField(max_length=500, blank=True, default="", verbose_name="Project Path")
     project_name = models.CharField(max_length=255, blank=True, default="", verbose_name="Project Name")
     os = models.CharField(max_length=100, blank=True, default="", verbose_name="Operating System")
