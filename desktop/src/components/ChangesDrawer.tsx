@@ -3,12 +3,12 @@ import {
   FileCode2,
   GitBranch,
   GitCompareArrows,
-  Loader2,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { sessionsApi } from '../api/client';
 import type { SessionSummary, WorkspaceDiffResponse } from '../types';
+import { CircleLoader } from './CircleLoader';
 import { DiffViewer } from './DiffViewer';
 
 interface ChangesDrawerProps {
@@ -114,8 +114,8 @@ export function ChangesDrawer({
       {/* Body */}
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {loading && !diffData ? (
-          <div className="flex-1 flex items-center justify-center gap-2 text-xs text-[#8f8d85]">
-            <Loader2 className="w-4 h-4 animate-spin text-[#d97757]" />
+          <div className="flex-1 flex items-center justify-center gap-2.5 text-xs text-[#8f8d85]">
+            <CircleLoader size="sm" satellite label="در حال بررسی تغییرات Git" />
             در حال بررسی تغییرات Git...
           </div>
         ) : error ? (

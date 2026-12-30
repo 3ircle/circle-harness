@@ -5,4 +5,5 @@ contextBridge.exposeInMainWorld('circleDesktop', {
   platform: process.platform,
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
   getConfig: () => ipcRenderer.invoke('app:getConfig'),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
 });

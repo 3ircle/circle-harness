@@ -12,6 +12,19 @@ let mainWindow = null;
 let backendProcess = null;
 let uiServer = null;
 
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+function getSafeExternalUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+      return parsed.toString();
+    }
+  } catch (_) {}
+  return null;
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -174,18 +187,40 @@ async function createWindow() {
   });
 
   const devUrl = process.env.CIRCLE_DEV_URL;
+  let appOrigin = '';
   if (devUrl) {
+    try {
+      appOrigin = new URL(devUrl).origin;
+    } catch (_) {}
     await mainWindow.loadURL(devUrl);
   } else {
     const localUiUrl = await startLocalUiServer();
+    try {
+      appOrigin = new URL(localUiUrl).origin;
+    } catch (_) {}
     await mainWindow.loadURL(localUiUrl);
   }
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
+    const safeUrl = getSafeExternalUrl(url);
+    if (safeUrl) {
+      void shell.openExternal(safeUrl);
     }
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      const parsed = new URL(url);
+      if (appOrigin && parsed.origin === appOrigin) {
+        return;
+      }
+    } catch (_) {}
+    event.preventDefault();
+    const safeUrl = getSafeExternalUrl(url);
+    if (safeUrl) {
+      void shell.openExternal(safeUrl);
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -209,6 +244,13 @@ ipcMain.handle('app:getConfig', async () => {
     platform: process.platform,
     isElectron: true,
   };
+});
+
+ipcMain.handle('shell:openExternal', async (_event, rawUrl) => {
+  const safeUrl = getSafeExternalUrl(rawUrl);
+  if (!safeUrl) return false;
+  await shell.openExternal(safeUrl);
+  return true;
 });
 
 app.whenReady().then(async () => {

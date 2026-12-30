@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Copy,
   Folder,
-  Loader2,
   MessageSquare,
   Plus,
   Shield,
@@ -17,6 +16,7 @@ import {
 import { agentApi, browserApi, initApiBaseUrl, sessionsApi, settingsApi } from './api/client';
 import { ApprovalMinimizedBar, ApprovalModal } from './components/ApprovalModal';
 import { ChangesDrawer } from './components/ChangesDrawer';
+import { CircleChatLoader, CircleLoader } from './components/CircleLoader';
 import { HumanActionBanner } from './components/HumanActionBanner';
 import { NewSessionModal } from './components/NewSessionModal';
 import { PROVIDER_META, ProviderAvatar } from './components/ProviderAvatar';
@@ -45,6 +45,65 @@ import {
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getSafeHref(rawHref?: string): string | null {
+  if (!rawHref) return null;
+  try {
+    const parsed = new URL(rawHref.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore malformed or unsupported URLs
+  }
+  return null;
+}
+
+function handleExternalLinkClick(e: React.MouseEvent<HTMLAnchorElement>, rawHref?: string) {
+  const safeHref = getSafeHref(rawHref);
+  if (!safeHref) {
+    e.preventDefault();
+    return;
+  }
+  if (window.circleDesktop?.openExternal) {
+    e.preventDefault();
+    void window.circleDesktop.openExternal(safeHref);
+  }
+}
+
+const URL_TOKEN_RE = /(https?:\/\/[^\s<>'"]+)/gi;
+const TRAILING_PUNCT_RE = /[.,;:!?)}\]]+$/;
+
+function renderTextWithLinks(text: string): React.ReactNode {
+  if (!text || !text.includes('http')) return text;
+  const parts = text.split(URL_TOKEN_RE);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      const punctMatch = TRAILING_PUNCT_RE.exec(part);
+      const trailing = punctMatch ? punctMatch[0] : '';
+      const cleanUrl = trailing ? part.slice(0, -trailing.length) : part;
+      const safeHref = getSafeHref(cleanUrl);
+      if (safeHref) {
+        return (
+          <span key={`lnk_${idx}`}>
+            <a
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              dir="ltr"
+              onClick={(e) => handleExternalLinkClick(e, safeHref)}
+              className="text-[#e79d83] hover:text-[#f4b9a4] underline underline-offset-2 break-all cursor-pointer"
+            >
+              {cleanUrl}
+            </a>
+            {trailing}
+          </span>
+        );
+      }
+    }
+    return <span key={`txt_${idx}`}>{part}</span>;
+  });
 }
 
 function CodeBlockWithCopy({ className, children }: { className?: string; children?: React.ReactNode }) {
@@ -121,7 +180,7 @@ function ThinkingBlock({ text, streaming }: { text: string; streaming?: boolean 
       >
         {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         <span className="font-medium">{streaming ? 'در حال فکر کردن...' : 'فرآیند تفکر'}</span>
-        {streaming && <Loader2 className="w-3 h-3 animate-spin ml-auto text-[#d97757]" />}
+        {streaming && <CircleLoader size="xs" className="ml-auto" label="در حال فکر کردن" />}
       </button>
       {open && (
         <div
@@ -1111,8 +1170,8 @@ export default function App() {
           )}
 
           {liveStatus && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#d97757] truncate max-w-[180px]">
-              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#d97757] truncate max-w-[200px]">
+              <CircleLoader size="xs" provider={activeSession?.provider || activeProvider} label={liveStatus} />
               <span className="truncate">{liveStatus}</span>
             </span>
           )}
@@ -1286,7 +1345,7 @@ export default function App() {
                                 dir="auto"
                                 className="max-w-[82%] rounded-2xl bg-[#30302e] border border-white/[0.06] px-4 py-3 text-[14.5px] text-[#eceae4] whitespace-pre-wrap leading-relaxed"
                               >
-                                {entry.text}
+                                {renderTextWithLinks(entry.text)}
                               </div>
                               <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity px-1">
                                 <CopyMessageButton text={entry.text} />
@@ -1325,6 +1384,24 @@ export default function App() {
                                       <ReactMarkdown
                                         remarkPlugins={[remarkGfm]}
                                         components={{
+                                          a({ href, children, ...props }) {
+                                            const safeHref = getSafeHref(href);
+                                            if (!safeHref) {
+                                              return <span>{children}</span>;
+                                            }
+                                            return (
+                                              <a
+                                                {...props}
+                                                href={safeHref}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                onClick={(e) => handleExternalLinkClick(e, safeHref)}
+                                                className="cursor-pointer hover:text-[#f0b097] transition-colors"
+                                              >
+                                                {children}
+                                              </a>
+                                            );
+                                          },
                                           pre({ children }) {
                                             return <>{children}</>;
                                           },
@@ -1351,13 +1428,15 @@ export default function App() {
                                     )}
                                   </>
                                 ) : entry.streaming ? (
-                                  <div dir="rtl" className="inline-flex items-center gap-2 text-xs text-[#a8a69e] py-1">
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757]" />
-                                    <span>
-                                      {hasHiddenTools
-                                        ? 'در حال آماده‌سازی اجرای ابزار...'
-                                        : liveStatus || 'در حال نوشتن پاسخ...'}
-                                    </span>
+                                  <div className="py-1">
+                                    <CircleChatLoader
+                                      provider={msgProvider}
+                                      text={
+                                        hasHiddenTools
+                                          ? 'در حال آماده‌سازی اجرای ابزار...'
+                                          : liveStatus || 'در حال نوشتن پاسخ...'
+                                      }
+                                    />
                                   </div>
                                 ) : null}
                               </div>

@@ -7,12 +7,12 @@ import {
   FileCode2,
   FileEdit,
   FolderSearch,
-  Loader2,
   Search,
   Terminal,
   XCircle,
 } from 'lucide-react';
 import type { ToolEventItem } from '../types';
+import { CircleLoader } from './CircleLoader';
 import { DiffViewer } from './DiffViewer';
 
 function getToolIcon(tool: string) {
@@ -62,8 +62,8 @@ export function ToolTimelineCard({ item }: { item: ToolEventItem }) {
         </span>
 
         {item.status === 'running' && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-[#d97757]">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-[#d97757]">
+            <CircleLoader size="xs" label="Running" />
             Running
           </span>
         )}

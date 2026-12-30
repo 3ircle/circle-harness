@@ -152,6 +152,7 @@ declare global {
       platform: string;
       pickFolder: () => Promise<string | null>;
       getConfig: () => Promise<{ backendUrl: string; platform: string; isElectron: boolean }>;
+      openExternal?: (url: string) => Promise<boolean>;
     };
   }
 }

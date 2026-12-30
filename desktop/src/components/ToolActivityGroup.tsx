@@ -6,12 +6,12 @@ import {
   FileJson,
   FileText,
   Folder,
-  Loader2,
   Search,
   Terminal,
   XCircle,
 } from 'lucide-react';
 import type { ToolEventItem } from '../types';
+import { CircleLoader } from './CircleLoader';
 import { DiffViewer } from './DiffViewer';
 
 function getBasename(rawPath: string): string {
@@ -198,7 +198,7 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
         {renderLabel()}
 
         {item.status === 'running' && (
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757] shrink-0" />
+          <CircleLoader size="xs" label={`Running ${item.tool}`} />
         )}
         {item.status === 'error' && (
           <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
@@ -246,7 +246,7 @@ export function ToolActivityGroup({ items }: { items: ToolEventItem[] }) {
         onClick={() => setOpen((v) => !v)}
         className="inline-flex items-center gap-1.5 py-1 text-[13px] text-[#9e9c94] hover:text-[#eceae4] transition-colors cursor-pointer"
       >
-        {anyRunning && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#d97757]" />}
+        {anyRunning && <CircleLoader size="xs" label="Running tools" />}
         <span>{headline}</span>
         {open ? (
           <ChevronDown className="w-3.5 h-3.5 text-[#7a7871]" />

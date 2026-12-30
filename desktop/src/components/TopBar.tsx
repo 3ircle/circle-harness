@@ -3,13 +3,13 @@ import {
   EyeOff,
   GitBranch,
   GitCompareArrows,
-  Loader2,
   MessageSquare,
   PanelLeftOpen,
   Power,
   ShieldAlert,
 } from 'lucide-react';
 import type { BrowserStatus, SessionSummary } from '../types';
+import { CircleLoader } from './CircleLoader';
 
 interface TopBarProps {
   activeSession: SessionSummary | null;
@@ -132,7 +132,7 @@ export function TopBar({
                 : 'text-[#8f8d85] hover:text-[#eceae4]'
             }`}
           >
-            {browserBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Eye className="w-3 h-3" />}
+            {browserBusy ? <CircleLoader size="xs" label="در حال راه‌اندازی مرورگر" /> : <Eye className="w-3 h-3" />}
             Visible
           </button>
 

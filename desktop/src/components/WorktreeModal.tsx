@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { GitBranch, GitMerge, Loader2, RefreshCw, Trash2, X } from 'lucide-react';
+import { GitBranch, GitMerge, RefreshCw, Trash2, X } from 'lucide-react';
 import { sessionsApi } from '../api/client';
 import type { SessionSummary, WorktreeStatus } from '../types';
+import { CircleLoader } from './CircleLoader';
 import { DiffViewer } from './DiffViewer';
 
 interface WorktreeModalProps {
@@ -141,8 +142,8 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
           )}
 
           {loading ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs text-[#8f8d85]">
-              <Loader2 className="w-4 h-4 animate-spin" />
+            <div className="py-12 flex items-center justify-center gap-2.5 text-xs text-[#8f8d85]">
+              <CircleLoader size="sm" satellite label="در حال دریافت وضعیت ورک‌تری" />
               در حال دریافت وضعیت و Diff ورک‌تری...
             </div>
           ) : (
