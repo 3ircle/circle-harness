@@ -156,43 +156,43 @@ export function Sidebar({
   };
 
   return (
-    <aside className="w-[268px] shrink-0 flex flex-col border-r border-white/[0.06] bg-[#1f1e1d] select-none">
+    <aside className="w-[268px] shrink-0 flex flex-col border-r border-tint/[0.08] bg-sidebar select-none">
       {/* Top header */}
       <div className="h-11 px-3 flex items-center justify-between app-drag">
-        <span className="font-claude-serif text-[17px] font-semibold tracking-tight text-[#eceae4] app-no-drag">
+        <span className="font-claude-serif text-[17px] font-semibold tracking-tight text-fg-strong app-no-drag">
           Circle
         </span>
         <button
           type="button"
           onClick={onToggleCollapse}
           title="بستن سایدبار"
-          className="app-no-drag p-1.5 rounded-lg text-[#8f8d85] hover:text-[#eceae4] hover:bg-white/[0.06] transition-colors cursor-pointer"
+          className="app-no-drag p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-tint/[0.06] transition-colors cursor-pointer"
         >
           <PanelLeftClose className="w-4 h-4" />
         </button>
       </div>
 
       {/* Primary action & search */}
-      <div dir="rtl" className="px-2.5 pt-1 pb-2.5 space-y-2 border-b border-white/[0.05]">
+      <div dir="rtl" className="px-2.5 pt-1 pb-2.5 space-y-2 border-b border-tint/[0.06]">
         <button
           type="button"
           onClick={onNewSessionClick}
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-[#eceae4] hover:bg-white/[0.06] transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-fg bg-tint/[0.03] hover:bg-tint/[0.07] border border-tint/[0.08] transition-colors cursor-pointer"
         >
-          <span className="w-6 h-6 rounded-full bg-[#d97757] text-white flex items-center justify-center shrink-0">
+          <span className="w-6 h-6 rounded-full bg-accent text-accent-fg flex items-center justify-center shrink-0">
             <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
           </span>
           <span className="flex-1 text-right">چت جدید</span>
         </button>
 
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[#7a7871] absolute right-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-fg-muted absolute right-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder="جستجوی پروژه یا چت..."
-            className="w-full pr-8 pl-3 py-1.5 rounded-lg bg-[#282725] border border-white/[0.06] text-xs text-[#eceae4] placeholder:text-[#7a7871] focus:outline-none focus:border-white/20"
+            className="w-full pr-8 pl-3 py-1.5 rounded-lg bg-surface border border-tint/[0.08] text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-tint/20"
           />
         </div>
       </div>
@@ -201,13 +201,13 @@ export function Sidebar({
       <div dir="rtl" className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
         {/* Section 1: Projects */}
         <div>
-          <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-medium text-[#7a7871]">
+          <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-medium text-fg-muted">
             <span>پروژه‌ها</span>
             <span className="font-mono text-[10px] opacity-75">{projectGroups.length}</span>
           </div>
 
           {projectGroups.length === 0 ? (
-            <div className="px-3 py-3 text-center text-[11.5px] text-[#6d6b64]">
+            <div className="px-3 py-3 text-center text-[11.5px] text-fg-muted">
               پروژه‌ای ثبت نشده است.
             </div>
           ) : (
@@ -223,11 +223,11 @@ export function Sidebar({
                       onClick={() => toggleProject(group.key)}
                       className={`group flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-colors ${
                         hasActive
-                          ? 'bg-white/[0.05] text-[#faf9f5]'
-                          : 'text-[#c8c5bc] hover:text-[#eceae4] hover:bg-white/[0.04]'
+                          ? 'bg-tint/[0.06] text-fg-strong'
+                          : 'text-fg-secondary hover:text-fg hover:bg-tint/[0.04]'
                       }`}
                     >
-                      <span className="text-[#7a7871] shrink-0">
+                      <span className="text-fg-muted shrink-0">
                         {isOpen ? (
                           <ChevronDown className="w-3.5 h-3.5" />
                         ) : (
@@ -235,9 +235,9 @@ export function Sidebar({
                         )}
                       </span>
                       {isOpen ? (
-                        <FolderOpen className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
+                        <FolderOpen className="w-3.5 h-3.5 text-accent shrink-0" />
                       ) : (
-                        <Folder className="w-3.5 h-3.5 text-[#9a9890] shrink-0" />
+                        <Folder className="w-3.5 h-3.5 text-fg-muted shrink-0" />
                       )}
 
                       <span className="text-[12.5px] font-medium truncate flex-1 text-right">
@@ -251,19 +251,19 @@ export function Sidebar({
                           e.stopPropagation();
                           onNewChatInProject(group.projectPath, group.projectName);
                         }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10 text-[#a8a69e] hover:text-[#d97757] transition-opacity cursor-pointer shrink-0"
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-tint/10 text-fg-secondary hover:text-accent transition-opacity cursor-pointer shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
 
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-white/[0.05] text-[#8f8d85] shrink-0">
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-tint/[0.06] text-fg-muted shrink-0">
                         {group.sessions.length}
                       </span>
                     </div>
 
                     {/* Child chats with clean subtle tree border */}
                     {isOpen && (
-                      <div className="mr-3.5 pr-2.5 pl-0.5 mt-0.5 mb-1.5 border-r border-white/[0.08] space-y-0.5">
+                      <div className="mr-3.5 pr-2.5 pl-0.5 mt-0.5 mb-1.5 border-r border-tint/[0.09] space-y-0.5">
                         {group.sessions.map((s) => {
                           const isActive = s.session_id === activeSessionId;
                           const fallbackLabel = s.updated_at
@@ -276,8 +276,8 @@ export function Sidebar({
                               onClick={() => onSelectSession(s)}
                               className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-pointer transition-colors ${
                                 isActive
-                                  ? 'bg-white/[0.10] text-[#faf9f5] font-medium'
-                                  : 'text-[#a8a69e] hover:bg-white/[0.05] hover:text-[#eceae4]'
+                                  ? 'bg-tint/[0.10] text-fg-strong font-medium'
+                                  : 'text-fg-secondary hover:bg-tint/[0.05] hover:text-fg'
                               }`}
                             >
                               <MessageSquare className="w-3 h-3 shrink-0 opacity-55" />
@@ -285,8 +285,18 @@ export function Sidebar({
                                 <bdi>{s.title || fallbackLabel}</bdi>
                               </span>
                               {s.provider === 'qwen' && (
-                                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-violet-500/15 text-violet-300 shrink-0">
+                                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-violet-500/15 text-violet-400 shrink-0">
                                   QW
+                                </span>
+                              )}
+                              {s.provider === 'zai' && (
+                                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-sky-500/15 text-sky-400 shrink-0">
+                                  GLM
+                                </span>
+                              )}
+                              {s.provider === 'chatgpt' && (
+                                <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-400 shrink-0">
+                                  GPT
                                 </span>
                               )}
                               {s.is_worktree_enabled && (
@@ -299,7 +309,7 @@ export function Sidebar({
                                   e.stopPropagation();
                                   onDeleteSession(s.session_id);
                                 }}
-                                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10 text-[#7a7871] hover:text-rose-400 transition-opacity cursor-pointer shrink-0"
+                                className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-tint/10 text-fg-muted hover:text-rose-400 transition-opacity cursor-pointer shrink-0"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -317,13 +327,13 @@ export function Sidebar({
 
         {/* Section 2: General (Project-Free) Chats */}
         <div>
-          <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-medium text-[#7a7871]">
+          <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-medium text-fg-muted">
             <span>چت‌های آزاد</span>
             <span className="font-mono text-[10px] opacity-75">{generalSessions.length}</span>
           </div>
 
           {generalSessions.length === 0 ? (
-            <div className="px-2 py-1.5 text-[11px] text-[#65635d]">
+            <div className="px-2 py-1.5 text-[11px] text-fg-muted">
               چت بدون پروژه‌ای وجود ندارد.
             </div>
           ) : (
@@ -336,8 +346,8 @@ export function Sidebar({
                     onClick={() => onSelectSession(s)}
                     className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 cursor-pointer transition-colors ${
                       isActive
-                        ? 'bg-white/[0.10] text-[#faf9f5] font-medium'
-                        : 'text-[#a8a69e] hover:bg-white/[0.05] hover:text-[#eceae4]'
+                        ? 'bg-tint/[0.10] text-fg-strong font-medium'
+                        : 'text-fg-secondary hover:bg-tint/[0.05] hover:text-fg'
                     }`}
                   >
                     <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-60" />
@@ -345,8 +355,18 @@ export function Sidebar({
                       <bdi>{s.title || 'چت آزاد جدید'}</bdi>
                     </span>
                     {s.provider === 'qwen' && (
-                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-violet-500/15 text-violet-300 shrink-0">
+                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-violet-500/15 text-violet-400 shrink-0">
                         QW
+                      </span>
+                    )}
+                    {s.provider === 'zai' && (
+                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-sky-500/15 text-sky-400 shrink-0">
+                        GLM
+                      </span>
+                    )}
+                    {s.provider === 'chatgpt' && (
+                      <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-emerald-500/15 text-emerald-400 shrink-0">
+                        GPT
                       </span>
                     )}
                     <button
@@ -356,7 +376,7 @@ export function Sidebar({
                         e.stopPropagation();
                         onDeleteSession(s.session_id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10 text-[#7a7871] hover:text-rose-400 transition-opacity cursor-pointer shrink-0"
+                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-tint/10 text-fg-muted hover:text-rose-400 transition-opacity cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -369,35 +389,63 @@ export function Sidebar({
       </div>
 
       {/* Bottom Provider Switcher & Unified Profile / Settings Button */}
-      <div className="p-2.5 border-t border-white/[0.06] space-y-1.5">
+      <div className="p-2.5 border-t border-tint/[0.07] space-y-1.5">
         <div
           role="group"
           aria-label="انتخاب سرویس هوش مصنوعی"
-          className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[#191817] border border-white/[0.06]"
+          className="grid grid-cols-4 gap-1 p-0.5 rounded-xl bg-inset border border-tint/[0.07]"
         >
           <button
             type="button"
             onClick={() => onSwitchProvider('qwen')}
-            className={`inline-flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+            title="Qwen (chat.qwen.ai)"
+            className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
               activeProvider === 'qwen'
-                ? 'bg-[#30302e] text-[#faf9f5] shadow-sm'
-                : 'text-[#8f8d85] hover:text-[#eceae4]'
+                ? 'bg-surface text-fg-strong shadow-sm'
+                : 'text-fg-muted hover:text-fg'
             }`}
           >
             <ProviderAvatar provider="qwen" size="xs" />
-            <span>Qwen</span>
+            <span className="truncate">QW</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSwitchProvider('zai')}
+            title="Z.ai (chat.z.ai)"
+            className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+              activeProvider === 'zai'
+                ? 'bg-surface text-fg-strong shadow-sm'
+                : 'text-fg-muted hover:text-fg'
+            }`}
+          >
+            <ProviderAvatar provider="zai" size="xs" />
+            <span className="truncate">GLM</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSwitchProvider('chatgpt')}
+            title="ChatGPT (chatgpt.com)"
+            className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+              activeProvider === 'chatgpt'
+                ? 'bg-surface text-fg-strong shadow-sm'
+                : 'text-fg-muted hover:text-fg'
+            }`}
+          >
+            <ProviderAvatar provider="chatgpt" size="xs" />
+            <span className="truncate">GPT</span>
           </button>
           <button
             type="button"
             onClick={() => onSwitchProvider('deepseek')}
-            className={`inline-flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+            title="DeepSeek (chat.deepseek.com)"
+            className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
               activeProvider === 'deepseek'
-                ? 'bg-[#30302e] text-[#faf9f5] shadow-sm'
-                : 'text-[#8f8d85] hover:text-[#eceae4]'
+                ? 'bg-surface text-fg-strong shadow-sm'
+                : 'text-fg-muted hover:text-fg'
             }`}
           >
             <ProviderAvatar provider="deepseek" size="xs" />
-            <span>DeepSeek</span>
+            <span className="truncate">DS</span>
           </button>
         </div>
 
@@ -405,37 +453,37 @@ export function Sidebar({
           type="button"
           onClick={onOpenSettings}
           title="تنظیمات و پروفایل هوش مصنوعی"
-          className="group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.06] border border-transparent hover:border-white/[0.06] transition-colors cursor-pointer text-left"
+          className="group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-tint/[0.06] border border-transparent hover:border-tint/[0.07] transition-colors cursor-pointer text-left"
         >
           <div className="relative shrink-0">
             <ProviderAvatar provider={activeProvider} size="md" />
             <span
-              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#1f1e1d] ${
+              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-sidebar ${
                 !backendOnline
                   ? 'bg-rose-500'
                   : browserStatus?.running
                   ? browserStatus.needs_human_action
                     ? 'bg-amber-400'
                     : 'bg-emerald-400'
-                  : 'bg-[#7a7871]'
+                  : 'bg-fg-muted'
               }`}
             />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-[#eceae4] truncate">
+              <span className="text-xs font-semibold text-fg truncate">
                 {PROVIDER_META[activeProvider].name}
               </span>
               {messageDelaySeconds > 0 && (
                 <span
                   dir="ltr"
-                  className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[#d97757]/15 border border-[#d97757]/30 text-[#f0b097] shrink-0"
+                  className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-accent/15 border border-accent/30 text-accent-soft shrink-0"
                 >
                   {messageDelaySeconds}s
                 </span>
               )}
             </div>
-            <div className="text-[11px] text-[#8f8d85] truncate">
+            <div className="text-[11px] text-fg-muted truncate">
               {!backendOnline
                 ? 'Backend offline'
                 : browserStatus?.running
@@ -445,7 +493,7 @@ export function Sidebar({
                 : `${toolCount} tools · تنظیمات`}
             </div>
           </div>
-          <span className="w-7 h-7 rounded-lg bg-white/[0.04] group-hover:bg-white/[0.08] flex items-center justify-center text-[#8f8d85] group-hover:text-[#eceae4] transition-colors shrink-0">
+          <span className="w-7 h-7 rounded-lg bg-tint/[0.04] group-hover:bg-tint/[0.09] flex items-center justify-center text-fg-muted group-hover:text-fg transition-colors shrink-0">
             <Settings className="w-3.5 h-3.5" />
           </span>
         </button>

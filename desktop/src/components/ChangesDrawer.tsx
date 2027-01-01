@@ -69,14 +69,14 @@ export function ChangesDrawer({
       : diffData?.files.find((f) => f.path === selectedFile)?.diff || '';
 
   return (
-    <aside className="w-[480px] xl:w-[560px] shrink-0 flex flex-col border-l border-white/[0.08] bg-[#1f1e1d] overflow-hidden">
+    <aside className="w-[480px] xl:w-[560px] shrink-0 flex flex-col border-l border-tint/[0.08] bg-sidebar overflow-hidden">
       {/* Header */}
-      <div className="h-11 px-4 flex items-center justify-between border-b border-white/[0.07]">
+      <div className="h-11 px-4 flex items-center justify-between border-b border-tint/[0.07]">
         <div className="flex items-center gap-2 min-w-0">
-          <GitCompareArrows className="w-4 h-4 text-[#d97757] shrink-0" />
-          <span className="text-xs font-semibold text-[#eceae4]">تغییرات پروژه (Diff)</span>
+          <GitCompareArrows className="w-4 h-4 text-accent shrink-0" />
+          <span className="text-xs font-semibold text-fg-strong">تغییرات پروژه (Diff)</span>
           {diffData?.branch && (
-            <span dir="ltr" className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/[0.06] text-emerald-300 truncate">
+            <span dir="ltr" className="text-[11px] font-mono px-2 py-0.5 rounded bg-tint/[0.06] text-emerald-400 truncate">
               {diffData.branch}
             </span>
           )}
@@ -86,7 +86,7 @@ export function ChangesDrawer({
             <button
               type="button"
               onClick={onOpenWorktreeModal}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-[#d97757]/15 text-[#e79d83] hover:bg-[#d97757]/25 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] bg-accent/15 text-accent-soft hover:bg-accent/25 cursor-pointer"
             >
               <GitBranch className="w-3 h-3" />
               Merge / WT
@@ -96,7 +96,7 @@ export function ChangesDrawer({
             type="button"
             onClick={() => void loadDiff()}
             title="بروزرسانی تغییرات"
-            className="p-1.5 rounded-lg text-[#8f8d85] hover:text-[#eceae4] hover:bg-white/[0.06] cursor-pointer"
+            className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-tint/[0.06] cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -104,7 +104,7 @@ export function ChangesDrawer({
             type="button"
             onClick={onClose}
             title="بستن پنل تغییرات"
-            className="p-1.5 rounded-lg text-[#8f8d85] hover:text-[#eceae4] hover:bg-white/[0.06] cursor-pointer"
+            className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-tint/[0.06] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -114,51 +114,51 @@ export function ChangesDrawer({
       {/* Body */}
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {loading && !diffData ? (
-          <div className="flex-1 flex items-center justify-center gap-2.5 text-xs text-[#8f8d85]">
+          <div className="flex-1 flex items-center justify-center gap-2.5 text-xs text-fg-muted">
             <CircleLoader size="sm" satellite label="در حال بررسی تغییرات Git" />
             در حال بررسی تغییرات Git...
           </div>
         ) : error ? (
-          <div dir="rtl" className="p-4 text-xs text-rose-300">{error}</div>
+          <div dir="rtl" className="p-4 text-xs text-rose-400">{error}</div>
         ) : !diffData?.has_workspace ? (
-          <div dir="rtl" className="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-[#8f8d85]">
+          <div dir="rtl" className="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-fg-muted">
             این یک چت آزاد بدون پوشه پروژه است.
           </div>
         ) : !diffData?.is_git ? (
           <div dir="rtl" className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2">
-            <GitCompareArrows className="w-7 h-7 text-[#65635d]" />
-            <div className="text-xs font-medium text-[#d8d6ce]">این پوشه مخزن Git نیست</div>
-            <p className="text-[11px] text-[#8f8d85] max-w-xs leading-relaxed">
+            <GitCompareArrows className="w-7 h-7 text-fg-muted" />
+            <div className="text-xs font-medium text-fg">این پوشه مخزن Git نیست</div>
+            <p className="text-[11px] text-fg-muted max-w-xs leading-relaxed">
               برای مشاهده Diff تغییرات، پروژه باید با <code dir="ltr">git init</code> مقداردهی شده باشد.
             </p>
           </div>
         ) : diffData.files.length === 0 ? (
           <div dir="rtl" className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2">
-            <FileCode2 className="w-7 h-7 text-[#65635d]" />
-            <div className="text-xs font-medium text-[#d8d6ce]">هیچ تغییر ثبت‌نشده‌ای وجود ندارد</div>
-            <p className="text-[11px] text-[#8f8d85]">
+            <FileCode2 className="w-7 h-7 text-fg-muted" />
+            <div className="text-xs font-medium text-fg">هیچ تغییر ثبت‌نشده‌ای وجود ندارد</div>
+            <p className="text-[11px] text-fg-muted">
               به محض اینکه ایجنت فایلی را تغییر دهد، Diff آن اینجا نمایش داده می‌شود.
             </p>
           </div>
         ) : (
           <>
             {/* Changed Files List */}
-            <div className="max-h-48 overflow-y-auto border-b border-white/[0.07] p-2 space-y-0.5 bg-[#1b1a19]">
+            <div className="max-h-48 overflow-y-auto border-b border-tint/[0.07] p-2 space-y-0.5 bg-inset">
               <button
                 type="button"
                 onClick={() => setSelectedFile('__ALL__')}
                 className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                   selectedFile === '__ALL__'
-                    ? 'bg-white/[0.09] text-[#faf9f5] font-medium'
-                    : 'text-[#a8a69e] hover:bg-white/[0.04]'
+                    ? 'bg-tint/[0.09] text-fg-strong font-medium'
+                    : 'text-fg-secondary hover:bg-tint/[0.05]'
                 }`}
               >
                 <span>همه تغییرات ({diffData.files.length} فایل)</span>
-                <span className="text-[10px] font-mono text-[#7a7871]">ALL</span>
+                <span className="text-[10px] font-mono text-fg-muted">ALL</span>
               </button>
 
               {diffData.files.map((f) => {
-                const badge = STATUS_STYLE[f.status[0]] || { label: f.status, cls: 'text-slate-300 bg-white/10' };
+                const badge = STATUS_STYLE[f.status[0]] || { label: f.status, cls: 'text-fg-secondary bg-tint/10' };
                 const active = selectedFile === f.path;
                 return (
                   <button
@@ -167,8 +167,8 @@ export function ChangesDrawer({
                     onClick={() => setSelectedFile(f.path)}
                     className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
                       active
-                        ? 'bg-white/[0.09] text-[#faf9f5]'
-                        : 'text-[#b8b6ae] hover:bg-white/[0.04]'
+                        ? 'bg-tint/[0.09] text-fg-strong'
+                        : 'text-fg-secondary hover:bg-tint/[0.05]'
                     }`}
                   >
                     <span className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${badge.cls}`}>
@@ -187,7 +187,7 @@ export function ChangesDrawer({
               {activeDiffText ? (
                 <DiffViewer diff={activeDiffText} maxHeight="100%" />
               ) : (
-                <div className="py-10 text-center text-xs text-[#7a7871]">
+                <div className="py-10 text-center text-xs text-fg-muted">
                   تغییر متنی برای این فایل ثبت نشده (ممکن است فایل باینری باشد).
                 </div>
               )}

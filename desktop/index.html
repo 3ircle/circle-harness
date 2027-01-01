@@ -1,12 +1,26 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="claude">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('circle_theme');
+          if (t === 'claude' || t === 'obsidian' || t === 'midnight' || t === 'light') {
+            document.documentElement.setAttribute('data-theme', t);
+            var scheme = t === 'light' ? 'light' : 'dark';
+            document.documentElement.classList.toggle('dark', scheme === 'dark');
+            var m = document.querySelector('meta[name="color-scheme"]');
+            if (m) m.content = scheme;
+          }
+        } catch (e) {}
+      })();
+    </script>
     <title>Circle</title>
   </head>
-  <body class="bg-[#262624] text-[#eceae4] antialiased selection:bg-[#d97757]/30">
+  <body class="bg-canvas text-fg antialiased selection:bg-accent/30">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

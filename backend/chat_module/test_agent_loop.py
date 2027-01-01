@@ -454,21 +454,24 @@ class Phase2AgentLoopTests(TestCase):
     def test_app_settings_api_and_message_delay_applied_in_agent_loop(self):
         with tempfile.TemporaryDirectory() as settings_dir:
             with override_settings(DATA_DIR=settings_dir):
-                # 1. Default settings should be 0 and deepseek
+                # 1. Default settings should be 0, deepseek, and claude theme
                 get_res = self.client.get("/chat/settings/")
                 self.assertEqual(get_res.status_code, 200)
                 self.assertEqual(get_res.json()["message_delay_seconds"], 0.0)
                 self.assertEqual(get_res.json()["active_provider"], "deepseek")
+                self.assertEqual(get_res.json()["theme"], "claude")
 
-                # 2. Invalid negative, >300 delay, or unknown provider should be rejected
+                # 2. Invalid negative, >300 delay, unknown provider, or unknown theme should be rejected
                 bad_neg = self.client.post("/chat/settings/", {"message_delay_seconds": -2}, format="json")
                 self.assertEqual(bad_neg.status_code, 400)
                 bad_high = self.client.post("/chat/settings/", {"message_delay_seconds": 999}, format="json")
                 self.assertEqual(bad_high.status_code, 400)
                 bad_prov = self.client.post("/chat/settings/", {"active_provider": "unknown_ai"}, format="json")
                 self.assertEqual(bad_prov.status_code, 400)
+                bad_theme = self.client.post("/chat/settings/", {"theme": "neon_purple"}, format="json")
+                self.assertEqual(bad_theme.status_code, 400)
 
-                # 3. Update persisted settings (delay, jitter, provider, default mode, max_steps)
+                # 3. Update persisted settings (delay, jitter, provider, default mode, max_steps, theme)
                 upd_res = self.client.post(
                     "/chat/settings/",
                     {
@@ -477,6 +480,7 @@ class Phase2AgentLoopTests(TestCase):
                         "active_provider": "qwen",
                         "default_permission_mode": "manual",
                         "max_steps": 15,
+                        "theme": "obsidian",
                     },
                     format="json",
                 )
@@ -486,11 +490,13 @@ class Phase2AgentLoopTests(TestCase):
                 self.assertEqual(upd_res.json()["active_provider"], "qwen")
                 self.assertEqual(upd_res.json()["default_permission_mode"], "manual")
                 self.assertEqual(upd_res.json()["max_steps"], 15)
+                self.assertEqual(upd_res.json()["theme"], "obsidian")
 
                 get_again = self.client.get("/chat/settings/")
                 self.assertEqual(get_again.json()["message_delay_seconds"], 0.35)
                 self.assertEqual(get_again.json()["active_provider"], "qwen")
                 self.assertEqual(get_again.json()["max_steps"], 15)
+                self.assertEqual(get_again.json()["theme"], "obsidian")
 
                 # Sessions created without explicit provider inherit active_provider ("qwen")
                 sess_res = self.client.post(

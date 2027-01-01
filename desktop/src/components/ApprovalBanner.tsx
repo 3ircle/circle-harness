@@ -40,19 +40,19 @@ export function ApprovalBanner({ batch, worktreeBranch, disabled, onSubmitDecisi
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl mb-3 rounded-2xl border border-[#d97757]/40 bg-[#1f1e1d] shadow-2xl shadow-black/40 overflow-hidden">
-      <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#d97757]/10 border-b border-white/[0.07]">
+    <div className="mx-auto w-full max-w-3xl mb-3 rounded-2xl border border-accent/40 bg-sidebar shadow-2xl shadow-black/40 overflow-hidden">
+      <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-accent/10 border-b border-tint/[0.08]">
         <div className="flex items-center gap-2">
-          <ShieldAlert className="w-4 h-4 text-[#d97757]" />
-          <span className="text-xs font-semibold text-[#f5e6df]">
+          <ShieldAlert className="w-4 h-4 text-accent" />
+          <span className="text-xs font-semibold text-fg-strong">
             تایید اجرای ابزار ({batch.approval_items.length})
           </span>
-          <span className="text-[11px] px-2 py-0.5 rounded-md bg-white/[0.07] text-[#b8b6ae] font-mono">
+          <span className="text-[11px] px-2 py-0.5 rounded-md bg-tint/[0.07] text-fg-secondary font-mono">
             {batch.mode}
           </span>
         </div>
         {worktreeBranch && (
-          <span className="text-[11px] text-emerald-300 font-mono bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
+          <span className="text-[11px] text-emerald-400 font-mono bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md">
             🌿 {worktreeBranch}
           </span>
         )}
@@ -65,7 +65,7 @@ export function ApprovalBanner({ batch, worktreeBranch, disabled, onSubmitDecisi
           return (
             <div
               key={item.approval_id}
-              className="rounded-xl border border-white/[0.07] bg-[#262624] p-3 space-y-2"
+              className="rounded-xl border border-tint/[0.08] bg-canvas p-3 space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -76,30 +76,30 @@ export function ApprovalBanner({ batch, worktreeBranch, disabled, onSubmitDecisi
                       onChange={(e) =>
                         setSelectedMap((prev) => ({ ...prev, [item.approval_id]: e.target.checked }))
                       }
-                      className="accent-[#d97757] w-4 h-4 rounded"
+                      className="accent-accent w-4 h-4 rounded"
                     />
                   )}
                   {isBash ? (
-                    <Terminal className="w-3.5 h-3.5 text-[#d97757]" />
+                    <Terminal className="w-3.5 h-3.5 text-accent" />
                   ) : (
-                    <FileEdit className="w-3.5 h-3.5 text-[#d97757]" />
+                    <FileEdit className="w-3.5 h-3.5 text-accent" />
                   )}
-                  <span className="font-mono text-xs font-semibold text-[#eceae4]">{item.tool}</span>
+                  <span className="font-mono text-xs font-semibold text-fg-strong">{item.tool}</span>
                 </label>
-                <span className="text-[11px] text-[#8f8d85]">{item.reason}</span>
+                <span className="text-[11px] text-fg-muted">{item.reason}</span>
               </div>
 
               {isBash ? (
-                <div dir="ltr" className="rounded-lg bg-[#181716] border border-white/[0.06] px-3 py-2 font-mono text-xs text-emerald-300">
-                  <span className="text-[#7a7871] mr-2">$</span>
+                <div dir="ltr" className="rounded-lg bg-code border border-tint/[0.07] px-3 py-2 font-mono text-xs text-emerald-400">
+                  <span className="text-fg-muted mr-2">$</span>
                   {String(item.params?.command || '')}
                   {item.params?.cwd ? (
-                    <div className="text-[11px] text-[#7a7871] mt-1">cwd: {String(item.params.cwd)}</div>
+                    <div className="text-[11px] text-fg-muted mt-1">cwd: {String(item.params.cwd)}</div>
                   ) : null}
                 </div>
               ) : item.diff_preview ? (
                 <div className="space-y-1.5">
-                  <div dir="ltr" className="font-mono text-xs text-[#e79d83]">
+                  <div dir="ltr" className="font-mono text-xs text-accent-soft">
                     {String(item.params?.file_path || '')}
                   </div>
                   <DiffViewer diff={item.diff_preview} maxHeight="220px" />
@@ -107,7 +107,7 @@ export function ApprovalBanner({ batch, worktreeBranch, disabled, onSubmitDecisi
               ) : (
                 <pre
                   dir="ltr"
-                  className="rounded-lg bg-[#181716] border border-white/[0.06] p-2.5 font-mono text-xs text-[#cfcdc5] overflow-x-auto"
+                  className="rounded-lg bg-code border border-tint/[0.07] p-2.5 font-mono text-xs text-fg overflow-x-auto"
                 >
                   {JSON.stringify(item.params, null, 2)}
                 </pre>
@@ -117,12 +117,12 @@ export function ApprovalBanner({ batch, worktreeBranch, disabled, onSubmitDecisi
         })}
       </div>
 
-      <div className="flex items-center justify-end gap-2 px-4 py-2.5 bg-[#1b1a19] border-t border-white/[0.07]">
+      <div className="flex items-center justify-end gap-2 px-4 py-2.5 bg-inset border-t border-tint/[0.08]">
         <button
           type="button"
           disabled={disabled}
           onClick={handleDenyAll}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium border border-white/10 bg-white/[0.04] text-[#d8d6ce] hover:bg-rose-500/15 hover:text-rose-300 transition-colors disabled:opacity-50 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium border border-tint/12 bg-tint/[0.04] text-fg hover:bg-rose-500/15 hover:text-rose-400 transition-colors disabled:opacity-50 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
           رد درخواست
@@ -131,7 +131,7 @@ export function ApprovalBanner({ batch, worktreeBranch, disabled, onSubmitDecisi
           type="button"
           disabled={disabled}
           onClick={handleApproveSelected}
-          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#d97757] text-white hover:bg-[#e48565] transition-colors disabled:opacity-50 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-accent text-accent-fg hover:bg-accent-hover transition-colors disabled:opacity-50 cursor-pointer"
         >
           <Check className="w-3.5 h-3.5" />
           تایید و اجرا

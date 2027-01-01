@@ -1,5 +1,12 @@
 export type PermissionMode = 'manual' | 'accept_edits' | 'plan' | 'bypass_permissions';
-export type ProviderId = 'deepseek' | 'qwen';
+export type ProviderId = 'deepseek' | 'qwen' | 'chatgpt' | 'zai';
+export type ThemeId = 'claude' | 'obsidian' | 'midnight' | 'light';
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
 
 export interface SessionSummary {
   session_id: string;
@@ -13,6 +20,8 @@ export interface SessionSummary {
   worktree_branch: string;
   base_ref: string;
   effective_path: string;
+  todos?: TodoItem[];
+  needs_fresh_chat?: boolean;
   message_count?: number;
   created_at?: string;
   updated_at?: string;
@@ -40,7 +49,7 @@ export interface WorkspaceDiffResponse {
 export interface StoredMessage {
   id: number;
   session_slug: string;
-  role: 'user' | 'assistant' | 'tool' | string;
+  role: 'user' | 'assistant' | 'tool' | 'compact' | string;
   message: string;
   thinking: string | null;
   model: string;
@@ -110,6 +119,86 @@ export interface PendingApprovalBatch {
   }>;
 }
 
+export interface QuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface AgentQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  multi_select?: boolean;
+  options: QuestionOption[];
+}
+
+export interface PendingQuestionBatch {
+  session_id: string;
+  step: number;
+  interaction_id: string;
+  questions: AgentQuestion[];
+  executed_so_far: Array<{
+    tool: string;
+    params: Record<string, unknown>;
+    result: Record<string, unknown>;
+  }>;
+}
+
+export interface PendingPlanReview {
+  session_id: string;
+  step: number;
+  interaction_id: string;
+  title: string;
+  plan: string;
+  recommended_mode: 'accept_edits' | 'manual' | 'bypass_permissions';
+  plan_file?: string;
+  executed_so_far: Array<{
+    tool: string;
+    params: Record<string, unknown>;
+    result: Record<string, unknown>;
+  }>;
+}
+
+export interface SlashCommandItem {
+  name: string;
+  kind: 'builtin' | 'command' | 'skill';
+  action: 'compact' | 'clear' | 'plan' | 'memory' | 'todos' | 'prompt';
+  source: string;
+  description: string;
+  argument_hint?: string;
+  file_path?: string;
+}
+
+export interface WorkspaceFileEntry {
+  path: string;
+  name: string;
+  type: 'file' | 'dir';
+}
+
+export interface ProjectInstructionFile {
+  source: 'global' | 'project' | 'rule' | string;
+  label: string;
+  path: string;
+  content: string;
+}
+
+export interface MemoryEntry {
+  key: string;
+  scope: 'project' | 'global';
+  title: string;
+  type: 'user' | 'feedback' | 'project' | 'reference' | 'general' | string;
+  description: string;
+  content: string;
+  updated_at: string;
+  file_path?: string;
+}
+
+export interface MemorySnapshot {
+  project_path: string;
+  instructions: ProjectInstructionFile[];
+  entries: MemoryEntry[];
+}
+
 export interface HumanActionNotice {
   reason: 'login_required' | 'verification_required' | string;
   message: string;
@@ -120,7 +209,7 @@ export interface HumanActionNotice {
 
 export interface TimelineEntry {
   id: string;
-  kind: 'user' | 'assistant' | 'tool' | 'system';
+  kind: 'user' | 'assistant' | 'tool' | 'system' | 'compact';
   text: string;
   thinking?: string;
   streaming?: boolean;
@@ -143,6 +232,7 @@ export interface AppSettings {
   active_provider: ProviderId;
   default_permission_mode: PermissionMode;
   max_steps: number;
+  theme: ThemeId;
 }
 
 declare global {
@@ -153,6 +243,7 @@ declare global {
       pickFolder: () => Promise<string | null>;
       getConfig: () => Promise<{ backendUrl: string; platform: string; isElectron: boolean }>;
       openExternal?: (url: string) => Promise<boolean>;
+      setTitleBarTheme?: (payload: { color: string; symbolColor: string }) => Promise<boolean>;
     };
   }
 }

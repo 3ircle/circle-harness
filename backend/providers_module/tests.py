@@ -8,11 +8,15 @@ from django.test import SimpleTestCase
 from rest_framework.test import APIClient
 
 from .base import Attachment, StreamChunk
+from .chatgpt_browser import ChatGPTBrowserProvider
+from .chatgpt_sse_parser import ChatGPTSSEParser
 from .deepseek_browser import DeepSeekBrowserProvider
 from .manager import ProviderManager
 from .qwen_browser import QwenBrowserProvider
 from .qwen_sse_parser import QwenSSEParser
 from .sse_parser import DeepSeekSSEParser
+from .zai_browser import ZaiBrowserProvider
+from .zai_sse_parser import ZaiSSEParser
 
 
 class DeepSeekSSEParserTests(SimpleTestCase):
@@ -717,3 +721,420 @@ class QwenBrowserE2ETests(SimpleTestCase):
             self.assertFalse(r_stop.json()["running"])
         finally:
             mgr.stop(provider="qwen")
+
+
+class ChatGPTSSEParserTests(SimpleTestCase):
+    def test_v1_delta_patch_ignores_user_echo_and_splits_thoughts_and_answer(self):
+        parser = ChatGPTSSEParser()
+
+        # Echoed user message must be ignored
+        d_user = parser.feed(json.dumps({
+            "v": {
+                "conversation_id": "cgpt-conv-101",
+                "message": {
+                    "author": {"role": "user"},
+                    "content": {"content_type": "text", "parts": ["User prompt echo"]},
+                },
+            }
+        }))
+        self.assertEqual(parser.session_id, "cgpt-conv-101")
+        self.assertEqual(d_user.content_delta, "")
+
+        # Assistant thoughts message
+        d_t1 = parser.feed(json.dumps({
+            "v": {
+                "message": {
+                    "author": {"role": "assistant"},
+                    "content": {"content_type": "thoughts", "thoughts": [{"summary": "Plan", "content": "Thinking... "}]},
+                    "metadata": {"model_slug": "o3"},
+                }
+            }
+        }))
+        self.assertEqual(d_t1.thinking_delta, "Thinking... ")
+        self.assertEqual(parser.model, "o3")
+
+        # Assistant visible answer message + delta appends + shorthand carry-forward
+        d_a0 = parser.feed(json.dumps({
+            "v": {
+                "message": {
+                    "author": {"role": "assistant"},
+                    "recipient": "all",
+                    "content": {"content_type": "text", "parts": [""]},
+                    "metadata": {"model_slug": "gpt-5"},
+                }
+            }
+        }))
+        self.assertEqual(d_a0.content_delta, "")
+        self.assertEqual(parser.model, "gpt-5")
+
+        d_a1 = parser.feed(json.dumps({"p": "/message/content/parts/0", "o": "append", "v": "Hello "}))
+        self.assertEqual(d_a1.content_delta, "Hello ")
+
+        d_a2 = parser.feed(json.dumps({"v": "from ChatGPT!"}))
+        self.assertEqual(d_a2.content_delta, "from ChatGPT!")
+
+        d_end = parser.feed(json.dumps({
+            "o": "patch",
+            "v": [{"p": "/message/status", "o": "replace", "v": "finished_successfully"}],
+        }))
+        self.assertTrue(d_end.done)
+        self.assertEqual(parser.accumulated_thinking, "Thinking... ")
+        self.assertEqual(parser.accumulated_content, "Hello from ChatGPT!")
+
+    def test_classic_snapshot_stream_computes_incremental_deltas(self):
+        parser = ChatGPTSSEParser()
+        d1 = parser.feed(json.dumps({
+            "conversation_id": "cgpt-classic-1",
+            "message": {
+                "author": {"role": "assistant"},
+                "content": {"content_type": "text", "parts": ["Hel"]},
+                "status": "in_progress",
+                "metadata": {"model_slug": "gpt-4o"},
+            },
+        }))
+        self.assertEqual(d1.content_delta, "Hel")
+        self.assertFalse(d1.done)
+
+        d2 = parser.feed(json.dumps({
+            "conversation_id": "cgpt-classic-1",
+            "message": {
+                "author": {"role": "assistant"},
+                "content": {"content_type": "text", "parts": ["Hello world"]},
+                "status": "finished_successfully",
+            },
+        }))
+        self.assertEqual(d2.content_delta, "lo world")
+        self.assertTrue(d2.done)
+        self.assertEqual(parser.accumulated_content, "Hello world")
+
+
+MOCK_CHATGPT_HTML = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Mock ChatGPT</title></head>
+<body>
+  <div id="cgpt-turns"></div>
+  <form id="cgpt-composer">
+    <input id="img-only-upload" type="file" accept="image/*" style="display:none" />
+    <input id="doc-upload" type="file" multiple style="display:none" />
+    <div id="cgpt-attached"></div>
+    <div id="prompt-textarea" contenteditable="true" class="ProseMirror"></div>
+    <button id="composer-submit-button" data-testid="send-button" type="button" aria-label="Send prompt">Send</button>
+  </form>
+  <script>
+    let attachedFiles = [];
+    document.getElementById('doc-upload').addEventListener('change', async (e) => {
+      attachedFiles = [];
+      for (const f of e.target.files) {
+        const text = await f.text();
+        attachedFiles.push({ name: f.name, size: text.length });
+      }
+      document.getElementById('cgpt-attached').textContent = attachedFiles.map(f => f.name).join(', ');
+    });
+
+    document.querySelector('[data-testid="send-button"]').addEventListener('click', async () => {
+      const box = document.getElementById('prompt-textarea');
+      const prompt = (box.innerText || box.textContent || '').trim();
+      box.innerText = '';
+
+      if (prompt.includes('CGPT_DOM_MODE')) {
+        const art = document.createElement('article');
+        art.innerHTML =
+          '<div data-message-author-role="assistant" data-message-id="cgpt-msg-1">' +
+          '<div class="markdown prose"><h3>ChatGPT DOM</h3><p>Fallback worked cleanly!</p></div></div>' +
+          '<button data-testid="copy-turn-action-button" aria-label="Copy">Copy</button>';
+        document.getElementById('cgpt-turns').appendChild(art);
+        return;
+      }
+
+      if (!window.location.pathname.includes('/c/')) {
+        history.pushState({}, '', '/c/cgpt-session-555');
+      }
+
+      const resp = await fetch('/backend-api/f/conversation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, files: attachedFiles })
+      });
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      const art = document.createElement('article');
+      const md = document.createElement('div');
+      md.setAttribute('data-message-author-role', 'assistant');
+      md.setAttribute('data-message-id', 'cgpt-sse-1');
+      art.appendChild(md);
+      document.getElementById('cgpt-turns').appendChild(art);
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        md.textContent += decoder.decode(value, { stream: true });
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+class _MockChatGPTHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        body = MOCK_CHATGPT_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path.startswith("/backend-api/f/conversation"):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8")
+            req_json = json.loads(raw or "{}")
+            prompt = req_json.get("prompt", "")
+            files = req_json.get("files", [])
+            file_note = f" [attached:{files[0]['name']}]" if files else ""
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            frames = [
+                {"v": {"conversation_id": "cgpt-session-555", "message": {"author": {"role": "user"}, "content": {"content_type": "text", "parts": [prompt]}}}},
+                {"v": {"message": {"author": {"role": "assistant"}, "content": {"content_type": "thoughts", "thoughts": [{"content": "Reasoning step."}]}, "metadata": {"model_slug": "gpt-5"}}}},
+                {"v": {"message": {"author": {"role": "assistant"}, "recipient": "all", "content": {"content_type": "text", "parts": [""]}, "metadata": {"model_slug": "gpt-5"}}}},
+                {"p": "/message/content/parts/0", "o": "append", "v": "GPT: "},
+                {"v": f"{prompt}{file_note}"},
+                {"o": "patch", "v": [{"p": "/message/status", "o": "replace", "v": "finished_successfully"}]},
+            ]
+            for frame in frames:
+                self.wfile.write(f"event: delta\ndata: {json.dumps(frame)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                time.sleep(0.04)
+
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+
+class ChatGPTBrowserE2ETests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockChatGPTHandler)
+        cls.port = cls.server.server_address[1]
+        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.server_thread.start()
+        cls.tmpdir = tempfile.TemporaryDirectory()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmpdir.cleanup()
+        super().tearDownClass()
+
+    def test_chatgpt_headless_browser_streaming_attachment_and_dom_fallback(self):
+        profile_path = str(Path(self.tmpdir.name) / "chatgpt_profile_e2e")
+        mgr = ProviderManager.get_instance()
+        provider = ChatGPTBrowserProvider(
+            base_url=self.base_url,
+            profile_dir=profile_path,
+        )
+        mgr.set_provider_instance("chatgpt", provider)
+
+        client = APIClient()
+        try:
+            r_pre = client.get("/browser/status/?provider=chatgpt")
+            self.assertEqual(r_pre.status_code, 200)
+            self.assertIn("chatgpt", r_pre.json()["supported_providers"])
+            self.assertIn("qwen", r_pre.json()["supported_providers"])
+            self.assertIn("deepseek", r_pre.json()["supported_providers"])
+            self.assertFalse(r_pre.json()["running"])
+
+            r_start = client.post("/browser/start/", {"provider": "chatgpt", "headless": True}, format="json")
+            self.assertEqual(r_start.status_code, 200, r_start.content)
+            self.assertTrue(r_start.json()["running"])
+            self.assertTrue(r_start.json()["logged_in"])
+
+            r_stream = client.post(
+                "/browser/send/",
+                {
+                    "provider": "chatgpt",
+                    "message": "Hello ChatGPT",
+                    "stream": True,
+                    "attachments": [
+                        {
+                            "filename": "system_prompt.md",
+                            "content": "# ChatGPT System Prompt",
+                            "mime_type": "text/markdown",
+                        }
+                    ],
+                },
+                format="json",
+            )
+            self.assertEqual(r_stream.status_code, 200)
+            raw_stream = b"".join(r_stream.streaming_content).decode("utf-8")
+            events = []
+            for block in raw_stream.strip().split("\n\n"):
+                for line in block.splitlines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[6:]))
+
+            thinking = "".join(e["delta"] for e in events if e["chunk_type"] == "thinking")
+            content = "".join(e["delta"] for e in events if e["chunk_type"] == "content")
+            done_events = [e for e in events if e["chunk_type"] == "done"]
+
+            self.assertEqual(thinking, "Reasoning step.")
+            self.assertEqual(content, "GPT: Hello ChatGPT [attached:system_prompt.md]")
+            self.assertEqual(len(done_events), 1)
+            self.assertEqual(done_events[0]["session_id"], "cgpt-session-555")
+            self.assertEqual(done_events[0]["model"], "gpt-5")
+
+            # DOM fallback check
+            r_dom = client.post(
+                "/browser/send/",
+                {"provider": "chatgpt", "message": "CGPT_DOM_MODE test", "stream": False},
+                format="json",
+            )
+            self.assertEqual(r_dom.status_code, 200, r_dom.content)
+            dom_data = r_dom.json()
+            self.assertTrue(dom_data["success"])
+            self.assertEqual(dom_data["source"], "dom-fallback")
+            self.assertIn("### ChatGPT DOM", dom_data["message"])
+            self.assertIn("Fallback worked cleanly!", dom_data["message"])
+
+            r_stop = client.post("/browser/stop/", {"provider": "chatgpt"}, format="json")
+            self.assertEqual(r_stop.status_code, 200)
+            self.assertFalse(r_stop.json()["running"])
+        finally:
+            mgr.stop(provider="chatgpt")
+
+
+class ZaiSSEParserTests(SimpleTestCase):
+    def test_zai_native_envelope_phases_and_done(self):
+        parser = ZaiSSEParser()
+
+        d1 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "chat_id": "zai-chat-101",
+                "model": "glm-5",
+                "phase": "thinking",
+                "delta_content": "First step. ",
+            },
+        }))
+        self.assertEqual(d1.thinking_delta, "First step. ")
+        self.assertEqual(d1.content_delta, "")
+        self.assertEqual(d1.session_id, "zai-chat-101")
+        self.assertEqual(d1.model, "glm-5")
+        self.assertFalse(d1.done)
+
+        d2 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "phase": "thinking",
+                "delta_content": "Second step.",
+            },
+        }))
+        self.assertEqual(d2.thinking_delta, "Second step.")
+
+        d3 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "phase": "answer",
+                "delta_content": "Hello ",
+            },
+        }))
+        self.assertEqual(d3.content_delta, "Hello ")
+
+        d4 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "phase": "answer",
+                "delta_content": "from Z.ai!",
+            },
+        }))
+        self.assertEqual(d4.content_delta, "from Z.ai!")
+
+        d5 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {"phase": "done"},
+        }))
+        self.assertTrue(d5.done)
+        self.assertEqual(parser.accumulated_thinking, "First step. Second step.")
+        self.assertEqual(parser.accumulated_content, "Hello from Z.ai!")
+
+    def test_zai_edit_content_and_details_reasoning(self):
+        parser = ZaiSSEParser()
+
+        d1 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "phase": "answer",
+                "delta_content": "Final ",
+            },
+        }))
+        self.assertEqual(d1.content_delta, "Final ")
+
+        d2 = parser.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "phase": "answer",
+                "edit_index": 6,
+                "edit_content": "Answer",
+            },
+        }))
+        self.assertEqual(d2.content_delta, "Answer")
+        self.assertEqual(parser.accumulated_content, "Final Answer")
+
+        parser2 = ZaiSSEParser()
+        d3 = parser2.feed(json.dumps({
+            "type": "chat:completion",
+            "data": {
+                "phase": "answer",
+                "edit_content": '<details type="reasoning"><summary>Thought</summary>Deep reasoning</details>\n\nClean reply',
+            },
+        }))
+        self.assertEqual(d3.thinking_delta, "Deep reasoning")
+        self.assertEqual(d3.content_delta, "Clean reply")
+
+    def test_zai_openai_compatible_and_split_think_tags(self):
+        parser = ZaiSSEParser()
+
+        d1 = parser.feed(json.dumps({
+            "model": "glm-4.7",
+            "choices": [{"delta": {"reasoning_content": "Plan A. "}}],
+        }))
+        self.assertEqual(d1.thinking_delta, "Plan A. ")
+
+        d2 = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "Hi <thi"}}],
+        }))
+        d3 = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "nk>inner</thi"}}],
+        }))
+        d4 = parser.feed(json.dumps({
+            "choices": [{"delta": {"content": "nk> there"}, "finish_reason": "stop"}],
+        }))
+        self.assertEqual(d2.content_delta, "Hi ")
+        self.assertEqual(d3.thinking_delta, "inner")
+        self.assertEqual(d4.content_delta, " there")
+        self.assertTrue(d4.done)
+        self.assertEqual(parser.accumulated_thinking, "Plan A. inner")
+        self.assertEqual(parser.accumulated_content, "Hi  there")
+
+    def test_zai_registered_in_provider_manager(self):
+        self.assertIn("zai", ProviderManager.list_supported_providers())
+        provider = ZaiBrowserProvider()
+        self.assertEqual(provider.provider_name, "zai")
+        self.assertEqual(provider._extract_session_id_from_url("https://chat.z.ai/c/abc-123_xyz"), "abc-123_xyz")
+        self.assertEqual(provider.profile_dir.name, "zai_profile")

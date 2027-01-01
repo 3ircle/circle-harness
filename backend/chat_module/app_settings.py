@@ -7,8 +7,9 @@ from django.conf import settings
 
 _LOCK = threading.Lock()
 
-SUPPORTED_PROVIDERS = ("deepseek", "qwen")
+SUPPORTED_PROVIDERS = ("deepseek", "qwen", "chatgpt", "zai")
 SUPPORTED_PERMISSION_MODES = ("manual", "accept_edits", "plan", "bypass_permissions")
+SUPPORTED_THEMES = ("claude", "obsidian", "midnight", "light")
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "message_delay_seconds": 0.0,
@@ -16,6 +17,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "active_provider": "deepseek",
     "default_permission_mode": "manual",
     "max_steps": 12,
+    "theme": "claude",
 }
 
 MIN_DELAY_SECONDS = 0.0
@@ -60,6 +62,11 @@ def _normalize_permission_mode(value: Any) -> str:
     return cleaned if cleaned in SUPPORTED_PERMISSION_MODES else "manual"
 
 
+def _normalize_theme(value: Any) -> str:
+    cleaned = str(value or "").strip().lower()
+    return cleaned if cleaned in SUPPORTED_THEMES else "claude"
+
+
 def _load_locked(path: Path) -> Dict[str, Any]:
     result = dict(DEFAULT_SETTINGS)
     if path.exists():
@@ -80,6 +87,8 @@ def _load_locked(path: Path) -> Dict[str, Any]:
                     result["default_permission_mode"] = _normalize_permission_mode(raw["default_permission_mode"])
                 if "max_steps" in raw:
                     result["max_steps"] = _clamp_int(raw["max_steps"], MIN_MAX_STEPS, MAX_MAX_STEPS, 12)
+                if "theme" in raw:
+                    result["theme"] = _normalize_theme(raw["theme"])
         except (OSError, ValueError):
             pass
     return result
@@ -109,6 +118,8 @@ def update_app_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
             current["default_permission_mode"] = _normalize_permission_mode(updates["default_permission_mode"])
         if "max_steps" in updates and updates["max_steps"] is not None:
             current["max_steps"] = _clamp_int(updates["max_steps"], MIN_MAX_STEPS, MAX_MAX_STEPS, 12)
+        if "theme" in updates and updates["theme"] is not None:
+            current["theme"] = _normalize_theme(updates["theme"])
 
         tmp_path = path.with_suffix(".tmp")
         tmp_path.write_text(json.dumps(current, indent=2, ensure_ascii=False), encoding="utf-8")

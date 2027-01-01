@@ -18,17 +18,17 @@ import { DiffViewer } from './DiffViewer';
 function getToolIcon(tool: string) {
   switch (tool) {
     case 'bash':
-      return <Terminal className="w-3.5 h-3.5 text-[#d97757]" />;
+      return <Terminal className="w-3.5 h-3.5 text-accent" />;
     case 'edit_file':
     case 'write_file':
-      return <FileEdit className="w-3.5 h-3.5 text-[#d97757]" />;
+      return <FileEdit className="w-3.5 h-3.5 text-accent" />;
     case 'grep_search':
-      return <Search className="w-3.5 h-3.5 text-[#a8a69e]" />;
+      return <Search className="w-3.5 h-3.5 text-fg-secondary" />;
     case 'glob_files':
     case 'list_dir':
-      return <FolderSearch className="w-3.5 h-3.5 text-[#a8a69e]" />;
+      return <FolderSearch className="w-3.5 h-3.5 text-fg-secondary" />;
     default:
-      return <FileCode2 className="w-3.5 h-3.5 text-[#a8a69e]" />;
+      return <FileCode2 className="w-3.5 h-3.5 text-fg-secondary" />;
   }
 }
 
@@ -46,23 +46,23 @@ export function ToolTimelineCard({ item }: { item: ToolEventItem }) {
   const summary = summarizeParams(item.tool, item.params || {});
 
   return (
-    <div className="my-2 rounded-xl border border-white/[0.08] bg-[#1f1e1d] overflow-hidden">
+    <div className="my-2 rounded-xl border border-tint/[0.08] bg-sidebar overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer"
+        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left hover:bg-tint/[0.04] transition-colors cursor-pointer"
       >
-        <span className="text-[#7a7871]">
+        <span className="text-fg-muted">
           {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
         {getToolIcon(item.tool)}
-        <span className="font-mono text-xs font-medium text-[#eceae4]">{item.tool}</span>
-        <span dir="ltr" className="font-mono text-xs text-[#8f8d85] truncate flex-1">
+        <span className="font-mono text-xs font-medium text-fg">{item.tool}</span>
+        <span dir="ltr" className="font-mono text-xs text-fg-muted truncate flex-1">
           {summary}
         </span>
 
         {item.status === 'running' && (
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-[#d97757]">
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-accent">
             <CircleLoader size="xs" label="Running" />
             Running
           </span>
@@ -79,20 +79,20 @@ export function ToolTimelineCard({ item }: { item: ToolEventItem }) {
       </button>
 
       {expanded && (
-        <div className="border-t border-white/[0.07] px-3.5 py-3 space-y-2.5 bg-[#1a1918]">
+        <div className="border-t border-tint/[0.07] px-3.5 py-3 space-y-2.5 bg-code">
           {item.diff_preview && (
             <div>
-              <div className="text-[11px] text-[#7a7871] mb-1">Changes</div>
+              <div className="text-[11px] text-fg-muted mb-1">Changes</div>
               <DiffViewer diff={item.diff_preview} maxHeight="220px" />
             </div>
           )}
 
           {item.output !== undefined && item.output !== null && String(item.output).length > 0 && (
             <div>
-              <div className="text-[11px] text-[#7a7871] mb-1">Result</div>
+              <div className="text-[11px] text-fg-muted mb-1">Result</div>
               <pre
                 dir="ltr"
-                className="max-h-52 overflow-auto rounded-lg border border-white/[0.06] bg-[#141312] p-2.5 font-mono text-xs text-[#cfcdc5] whitespace-pre-wrap"
+                className="max-h-52 overflow-auto rounded-lg border border-tint/[0.07] bg-inset p-2.5 font-mono text-xs text-fg whitespace-pre-wrap"
               >
                 {typeof item.output === 'string' ? item.output : JSON.stringify(item.output, null, 2)}
               </pre>
@@ -100,7 +100,7 @@ export function ToolTimelineCard({ item }: { item: ToolEventItem }) {
           )}
 
           {item.error && (
-            <div className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300 font-mono">
+            <div className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-400 font-mono">
               {item.error}
             </div>
           )}

@@ -241,6 +241,204 @@ class SessionAndWorkspaceTests(TestCase):
         self.assertFalse(write_res.success)
 
 
+class ReadFileChunkingTests(TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = self.tmpdir.name
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_small_file_returns_whole_without_truncation(self):
+        path = os.path.join(self.root, "small.py")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("a = 1\nb = 2\nc = 3\n")
+
+        res = ToolRegistry.execute_tool("read_file", {"file_path": path}, mode="manual")
+        self.assertTrue(res.success)
+        self.assertFalse(res.metadata["truncated"])
+        self.assertFalse(res.metadata["has_more"])
+        self.assertIsNone(res.metadata["next_offset"])
+        self.assertNotIn("[TRUNCATED:", res.output)
+        self.assertEqual(res.output, "1\ta = 1\n2\tb = 2\n3\tc = 3\n")
+
+    def test_large_multiline_file_chunks_cleanly_and_paginates_to_eof(self):
+        path = os.path.join(self.root, "large.txt")
+        original_lines = [f"line_{i:04d}_" + ("x" * 70) + "\n" for i in range(1, 451)]
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(original_lines)
+
+        # Default chunk size (12,000 chars) should split this ~36,000 char file into multiple chunks
+        collected_lines = []
+        offset = 1
+        chunk_count = 0
+
+        while True:
+            res = ToolRegistry.execute_tool(
+                "read_file",
+                {"file_path": path, "offset": offset},
+                mode="manual",
+            )
+            self.assertTrue(res.success)
+            chunk_count += 1
+            self.assertLessEqual(res.metadata["chars_returned"], 12_000)
+
+            # Extract content lines (everything before the footer separator)
+            body = res.output.split("\n--- [", 1)[0]
+            for raw_line in body.splitlines(keepends=True):
+                _, text_part = raw_line.split("\t", 1)
+                collected_lines.append(text_part)
+
+            if res.metadata["has_more"]:
+                self.assertTrue(res.metadata["truncated"])
+                next_off = res.metadata["next_offset"]
+                self.assertIsNotNone(next_off)
+                self.assertGreater(next_off, offset)
+                self.assertIn("[TRUNCATED:", res.output)
+                self.assertIn(f'"offset": {next_off}', res.output)
+                offset = next_off
+            else:
+                self.assertFalse(res.metadata["truncated"])
+                self.assertIn("[END OF FILE:", res.output)
+                break
+
+        self.assertGreaterEqual(chunk_count, 3)
+        self.assertEqual("".join(collected_lines), "".join(original_lines))
+
+    def test_single_giant_line_paginates_with_char_offset(self):
+        path = os.path.join(self.root, "minified.js")
+        # 5,000 chars on a single line (no newlines), chunked at max_chars=1000
+        original = "".join(f"[{i:04d}]" for i in range(834))  # 5004 chars
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(original)
+
+        reconstructed = []
+        offset = 1
+        char_offset = 0
+        chunks = 0
+
+        while True:
+            res = ToolRegistry.execute_tool(
+                "read_file",
+                {
+                    "file_path": path,
+                    "offset": offset,
+                    "char_offset": char_offset,
+                    "max_chars": 1000,
+                },
+                mode="manual",
+            )
+            self.assertTrue(res.success)
+            chunks += 1
+            self.assertLessEqual(res.metadata["chars_returned"], 1000)
+
+            body = res.output.split("\n\n--- [", 1)[0]
+            _, piece = body.split("\t", 1)
+            reconstructed.append(piece)
+
+            if res.metadata["has_more"]:
+                next_off = res.metadata["next_offset"]
+                next_char_off = res.metadata["next_char_offset"]
+                self.assertEqual(next_off, 1)
+                self.assertGreater(next_char_off, char_offset)
+                self.assertIn(f'"char_offset": {next_char_off}', res.output)
+                offset = next_off
+                char_offset = next_char_off
+            else:
+                self.assertIn("[END OF FILE:", res.output)
+                break
+
+        self.assertGreaterEqual(chunks, 5)
+        self.assertEqual("".join(reconstructed), original)
+
+    def test_mixed_normal_and_giant_line_reconstructs_exact_file(self):
+        path = os.path.join(self.root, "mixed.txt")
+        line1 = "header_one\n"
+        line2 = "header_two\n"
+        line3 = "B" * 2400 + "\n"
+        line4 = "footer_one\n"
+        line5 = "footer_two\n"
+        original = line1 + line2 + line3 + line4 + line5
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(original)
+
+        reconstructed = []
+        offset = 1
+        char_offset = 0
+
+        for _ in range(10):
+            res = ToolRegistry.execute_tool(
+                "read_file",
+                {
+                    "file_path": path,
+                    "offset": offset,
+                    "char_offset": char_offset,
+                    "max_chars": 1000,
+                },
+                mode="manual",
+            )
+            self.assertTrue(res.success)
+            body = res.output[:res.metadata["chars_returned"]]
+            for seg in body.splitlines(keepends=True):
+                _, content_part = seg.split("\t", 1)
+                reconstructed.append(content_part)
+
+            if not res.metadata["has_more"]:
+                break
+            offset = res.metadata["next_offset"]
+            char_offset = res.metadata["next_char_offset"] or 0
+
+        self.assertEqual("".join(reconstructed), original)
+
+    def test_max_chars_hard_ceiling_and_edge_cases(self):
+        from tools_module.builtin.read_file import ReadFileTool
+
+        path = os.path.join(self.root, "huge.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            for i in range(1, 1001):
+                f.write(f"row {i:04d} " + ("z" * 40) + "\n")
+
+        # Requesting 1,000,000 chars must be clamped to MAX_OUTPUT_CHARS (24,000)
+        res = ToolRegistry.execute_tool(
+            "read_file",
+            {"file_path": path, "max_chars": 1_000_000},
+            mode="manual",
+        )
+        self.assertTrue(res.success)
+        self.assertTrue(res.metadata["has_more"])
+        self.assertLessEqual(res.metadata["chars_returned"], ReadFileTool.MAX_OUTPUT_CHARS)
+
+        # Stringified integer params (e.g. from DSML) and explicit limit
+        res_str = ToolRegistry.execute_tool(
+            "read_file",
+            {"file_path": path, "offset": "10", "limit": "5", "max_chars": "2000"},
+            mode="manual",
+        )
+        self.assertTrue(res_str.success)
+        self.assertEqual(res_str.metadata["start_line"], 10)
+        self.assertEqual(res_str.metadata["end_line"], 14)
+        self.assertEqual(res_str.metadata["next_offset"], 15)
+        self.assertIn('"offset": 15', res_str.output)
+
+        # Offset past end of file
+        res_eof = ToolRegistry.execute_tool(
+            "read_file",
+            {"file_path": path, "offset": 9999},
+            mode="manual",
+        )
+        self.assertTrue(res_eof.success)
+        self.assertFalse(res_eof.metadata["has_more"])
+        self.assertIn("End of file reached", res_eof.output)
+
+        # Empty file
+        empty_path = os.path.join(self.root, "empty.txt")
+        open(empty_path, "w", encoding="utf-8").close()
+        res_empty = ToolRegistry.execute_tool("read_file", {"file_path": empty_path}, mode="manual")
+        self.assertTrue(res_empty.success)
+        self.assertEqual(res_empty.output, "")
+        self.assertFalse(res_empty.metadata["has_more"])
+
+
 class SecurityAuditRemediationTests(TestCase):
     def setUp(self):
         self.client = APIClient()

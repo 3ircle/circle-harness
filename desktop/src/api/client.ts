@@ -1,12 +1,15 @@
 import type {
   AppSettings,
   BrowserStatus,
+  MemorySnapshot,
   PermissionMode,
   ProviderId,
   RegisteredTool,
   SessionSummary,
+  SlashCommandItem,
   StoredMessage,
   WorkspaceDiffResponse,
+  WorkspaceFileEntry,
   WorktreeStatus,
 } from '../types';
 
@@ -105,7 +108,7 @@ export const browserApi = {
 };
 
 // ------------------------------------------------------------------
-// Sessions, Tools & Worktree APIs
+// Sessions, Tools, Memory, Commands, Files & Worktree APIs
 // ------------------------------------------------------------------
 export const sessionsApi = {
   list(): Promise<{ count: number; sessions: SessionSummary[] }> {
@@ -132,6 +135,12 @@ export const sessionsApi = {
       method: 'DELETE',
     });
   },
+  clear(sessionId: string): Promise<{ cleared: boolean; session_id: string }> {
+    return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/clear/`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
   updateMode(sessionId: string, mode: PermissionMode): Promise<{ success: boolean; permission_mode: PermissionMode }> {
     return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/mode/`, {
       method: 'POST',
@@ -140,6 +149,69 @@ export const sessionsApi = {
   },
   listTools(): Promise<{ count: number; tools: RegisteredTool[] }> {
     return apiJson('/chat/tools/');
+  },
+  memory(sessionId: string): Promise<MemorySnapshot> {
+    return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/memory/`);
+  },
+  saveMemory(
+    sessionId: string,
+    payload: {
+      key: string;
+      title?: string;
+      content: string;
+      memory_type?: string;
+      scope?: 'project' | 'global';
+    }
+  ): Promise<{ saved: boolean; snapshot: MemorySnapshot }> {
+    return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/memory/`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  saveCircleMd(sessionId: string, content: string): Promise<{ saved: boolean; path: string; snapshot: MemorySnapshot }> {
+    return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/memory/`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'save_circle_md', content }),
+    });
+  },
+  deleteMemory(
+    sessionId: string,
+    key: string,
+    scope: 'project' | 'global' = 'project'
+  ): Promise<{ deleted: boolean; snapshot: MemorySnapshot }> {
+    return apiJson(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/memory/?key=${encodeURIComponent(key)}&scope=${encodeURIComponent(scope)}`,
+      { method: 'DELETE' }
+    );
+  },
+  commands(sessionId: string): Promise<{ count: number; commands: SlashCommandItem[] }> {
+    return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/commands/`);
+  },
+  expandCommand(
+    sessionId: string,
+    name: string,
+    args: string
+  ): Promise<{
+    name: string;
+    kind: string;
+    action: string;
+    source: string;
+    arguments: string;
+    expanded_prompt: string;
+  }> {
+    return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/commands/expand/`, {
+      method: 'POST',
+      body: JSON.stringify({ name, arguments: args }),
+    });
+  },
+  files(
+    sessionId: string,
+    query = '',
+    limit = 40
+  ): Promise<{ count: number; files: WorkspaceFileEntry[] }> {
+    return apiJson(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/files/?q=${encodeURIComponent(query)}&limit=${limit}`
+    );
   },
   worktreeStatus(sessionId: string): Promise<WorktreeStatus> {
     return apiJson(`/chat/sessions/${encodeURIComponent(sessionId)}/worktree/status/`);
@@ -267,5 +339,49 @@ export const agentApi = {
     signal?: AbortSignal
   ): Promise<void> {
     return streamPostSse('/chat/agent/approve/', payload, onEvent, signal);
+  },
+
+  compact(
+    payload: {
+      session_id: string;
+      provider?: string;
+      instructions?: string;
+    },
+    onEvent: SseEventHandler,
+    signal?: AbortSignal
+  ): Promise<void> {
+    return streamPostSse('/chat/agent/compact/', payload, onEvent, signal);
+  },
+
+  answer(
+    payload: {
+      session_id: string;
+      provider?: string;
+      interaction_id: string;
+      answers: Record<string, unknown>;
+      executed_so_far: Array<Record<string, unknown>>;
+      max_steps?: number;
+    },
+    onEvent: SseEventHandler,
+    signal?: AbortSignal
+  ): Promise<void> {
+    return streamPostSse('/chat/agent/answer/', payload, onEvent, signal);
+  },
+
+  planDecision(
+    payload: {
+      session_id: string;
+      provider?: string;
+      interaction_id: string;
+      approved: boolean;
+      target_mode?: 'accept_edits' | 'manual' | 'bypass_permissions';
+      feedback?: string;
+      executed_so_far: Array<Record<string, unknown>>;
+      max_steps?: number;
+    },
+    onEvent: SseEventHandler,
+    signal?: AbortSignal
+  ): Promise<void> {
+    return streamPostSse('/chat/agent/plan-decision/', payload, onEvent, signal);
   },
 };

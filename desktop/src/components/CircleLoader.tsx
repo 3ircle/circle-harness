@@ -53,9 +53,13 @@ export function CircleChatLoader({ text, provider }: CircleChatLoaderProps) {
   const accentStyle = (
     provider === 'qwen'
       ? { '--loader-accent': '#8b6eff' }
+      : provider === 'zai'
+      ? { '--loader-accent': '#38bdf8' }
+      : provider === 'chatgpt'
+      ? { '--loader-accent': '#10a37f' }
       : provider === 'deepseek'
       ? { '--loader-accent': '#5b8bff' }
-      : { '--loader-accent': '#d97757' }
+      : { '--loader-accent': 'var(--accent)' }
   ) as CSSProperties;
 
   return (
@@ -64,7 +68,7 @@ export function CircleChatLoader({ text, provider }: CircleChatLoaderProps) {
       role="status"
       aria-live="polite"
       style={accentStyle}
-      className="inline-flex items-center gap-3 px-3.5 py-2 rounded-2xl border border-white/[0.07] bg-[#1f1e1d]/90 shadow-sm"
+      className="inline-flex items-center gap-3 px-3.5 py-2 rounded-2xl border border-tint/[0.08] bg-sidebar/90 shadow-sm"
     >
       <CircleLoader size="md" provider={provider} satellite label={text} />
       <span className="circle-shimmer-text text-xs font-medium leading-relaxed">

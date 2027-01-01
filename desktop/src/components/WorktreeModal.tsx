@@ -95,15 +95,15 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
       aria-labelledby="worktree-dialog-title"
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={onClose}
-      className="w-full max-w-4xl rounded-2xl border border-white/10 bg-[#262624] text-[#eceae4] p-0 shadow-2xl"
+      className="w-full max-w-4xl rounded-2xl border border-tint/12 bg-canvas text-fg p-0 shadow-2xl"
     >
       <div dir="rtl" className="flex flex-col max-h-[85vh]">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/[0.07]">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-tint/[0.08]">
           <div className="flex items-center gap-2">
             <GitBranch className="w-4 h-4 text-emerald-400" />
-            <h1 id="worktree-dialog-title" className="text-sm font-semibold">مدیریت محیط ایزوله Git Worktree</h1>
+            <h1 id="worktree-dialog-title" className="text-sm font-semibold text-fg-strong">مدیریت محیط ایزوله Git Worktree</h1>
             {session?.worktree_branch && (
-              <span dir="ltr" className="text-xs font-mono px-2 py-0.5 rounded bg-white/[0.06] text-emerald-300">
+              <span dir="ltr" className="text-xs font-mono px-2 py-0.5 rounded bg-tint/[0.06] text-emerald-400">
                 {session.worktree_branch}
               </span>
             )}
@@ -112,7 +112,7 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
             <button
               type="button"
               onClick={loadData}
-              className="p-1.5 rounded-lg text-[#8f8d85] hover:bg-white/[0.07] hover:text-[#eceae4] cursor-pointer"
+              className="p-1.5 rounded-lg text-fg-muted hover:bg-tint/[0.07] hover:text-fg cursor-pointer"
               title="بروزرسانی"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -121,7 +121,7 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
               type="button"
               aria-label="بستن"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#8f8d85] hover:bg-white/[0.07] hover:text-[#eceae4] cursor-pointer"
+              className="p-1.5 rounded-lg text-fg-muted hover:bg-tint/[0.07] hover:text-fg cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -133,8 +133,8 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
             <div
               className={`rounded-xl px-3.5 py-2 text-xs border ${
                 feedback.type === 'ok'
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                  : 'border-rose-500/40 bg-rose-500/10 text-rose-400'
               }`}
             >
               {feedback.text}
@@ -142,45 +142,45 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
           )}
 
           {loading ? (
-            <div className="py-12 flex items-center justify-center gap-2.5 text-xs text-[#8f8d85]">
+            <div className="py-12 flex items-center justify-center gap-2.5 text-xs text-fg-muted">
               <CircleLoader size="sm" satellite label="در حال دریافت وضعیت ورک‌تری" />
               در حال دریافت وضعیت و Diff ورک‌تری...
             </div>
           ) : (
             <>
               <div className="grid grid-cols-3 gap-3 text-xs">
-                <div className="rounded-xl bg-[#1f1e1d] border border-white/[0.07] p-3">
-                  <div className="text-[#8f8d85]">فایل‌های تغییریافته</div>
-                  <div className="text-lg font-semibold text-[#eceae4] mt-1">
+                <div className="rounded-xl bg-sidebar border border-tint/[0.08] p-3">
+                  <div className="text-fg-muted">فایل‌های تغییریافته</div>
+                  <div className="text-lg font-semibold text-fg-strong mt-1">
                     {wtStatus?.uncommitted_files?.length ?? 0}
                   </div>
                 </div>
-                <div className="rounded-xl bg-[#1f1e1d] border border-white/[0.07] p-3">
-                  <div className="text-[#8f8d85]">کامیت‌های جلوتر از پایه</div>
-                  <div className="text-lg font-semibold text-[#eceae4] mt-1">
+                <div className="rounded-xl bg-sidebar border border-tint/[0.08] p-3">
+                  <div className="text-fg-muted">کامیت‌های جلوتر از پایه</div>
+                  <div className="text-lg font-semibold text-fg-strong mt-1">
                     {wtStatus?.commits_ahead ?? 0}
                   </div>
                 </div>
-                <div className="rounded-xl bg-[#1f1e1d] border border-white/[0.07] p-3">
-                  <div className="text-[#8f8d85]">مرجع پایه</div>
-                  <div dir="ltr" className="text-sm font-mono text-emerald-300 mt-1.5">
+                <div className="rounded-xl bg-sidebar border border-tint/[0.08] p-3">
+                  <div className="text-fg-muted">مرجع پایه</div>
+                  <div dir="ltr" className="text-sm font-mono text-emerald-400 mt-1.5">
                     {wtStatus?.base_ref || session?.base_ref || 'HEAD'}
                   </div>
                 </div>
               </div>
 
               {statText && (
-                <pre dir="ltr" className="rounded-xl bg-[#1a1918] border border-white/[0.07] p-3 text-xs font-mono text-[#cfcdc5] overflow-x-auto">
+                <pre dir="ltr" className="rounded-xl bg-code border border-tint/[0.08] p-3 text-xs font-mono text-fg overflow-x-auto">
                   {statText}
                 </pre>
               )}
 
               <div>
-                <div className="text-xs font-medium text-[#b8b6ae] mb-2">تغییرات کامل (Unified Diff)</div>
+                <div className="text-xs font-medium text-fg-secondary mb-2">تغییرات کامل (Unified Diff)</div>
                 {diffText ? (
                   <DiffViewer diff={diffText} maxHeight="340px" />
                 ) : (
-                  <div className="rounded-xl border border-white/[0.07] bg-[#1f1e1d] p-6 text-center text-xs text-[#7a7871]">
+                  <div className="rounded-xl border border-tint/[0.08] bg-sidebar p-6 text-center text-xs text-fg-muted">
                     هنوز هیچ تغییری در این ورک‌تری ثبت نشده است.
                   </div>
                 )}
@@ -188,11 +188,11 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
                 <div className="space-y-1">
-                  <label className="text-xs text-[#8f8d85]">استراتژی ادغام</label>
+                  <label className="text-xs text-fg-muted">استراتژی ادغام</label>
                   <select
                     value={strategy}
                     onChange={(e) => setStrategy(e.target.value as 'squash' | 'ff' | 'merge')}
-                    className="w-full px-3 py-2 rounded-xl bg-[#1f1e1d] border border-white/10 text-xs text-[#eceae4]"
+                    className="w-full px-3 py-2 rounded-xl bg-sidebar border border-tint/12 text-xs text-fg"
                   >
                     <option value="squash">Squash Merge (یک کامیت تمیز)</option>
                     <option value="merge">Standard Merge (--no-ff)</option>
@@ -200,13 +200,13 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs text-[#8f8d85]">پیام کامیت (اختیاری)</label>
+                  <label className="text-xs text-fg-muted">پیام کامیت (اختیاری)</label>
                   <input
                     type="text"
                     value={commitMsg}
                     onChange={(e) => setCommitMsg(e.target.value)}
                     placeholder="feat: apply agent changes"
-                    className="w-full px-3 py-2 rounded-xl bg-[#1f1e1d] border border-white/10 text-xs text-[#eceae4]"
+                    className="w-full px-3 py-2 rounded-xl bg-sidebar border border-tint/12 text-xs text-fg"
                   />
                 </div>
               </div>
@@ -214,12 +214,12 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
           )}
         </div>
 
-        <div className="flex items-center justify-between px-5 py-3.5 border-t border-white/[0.07] bg-[#1f1e1d]">
+        <div className="flex items-center justify-between px-5 py-3.5 border-t border-tint/[0.08] bg-sidebar">
           <button
             type="button"
             disabled={actionBusy}
             onClick={handleDiscard}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             لغو و حذف ورک‌تری
@@ -229,7 +229,7 @@ export function WorktreeModal({ open, session, onClose, onUpdated }: WorktreeMod
             type="button"
             disabled={actionBusy}
             onClick={handleMerge}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#d97757] hover:bg-[#e48565] text-white disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-accent hover:bg-accent-hover text-accent-fg disabled:opacity-50 cursor-pointer"
           >
             <GitMerge className="w-3.5 h-3.5" />
             ادغام در پروژه اصلی

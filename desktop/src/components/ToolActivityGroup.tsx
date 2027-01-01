@@ -1,11 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
+  Brain,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   FileCode2,
   FileJson,
   FileText,
   Folder,
+  Globe,
+  HelpCircle,
+  ListTodo,
   Search,
   Terminal,
   XCircle,
@@ -47,9 +52,9 @@ function getFileTypeBadge(filename: string) {
     return <FileJson className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />;
   }
   if (lower.endsWith('.md')) {
-    return <FileText className="w-3.5 h-3.5 text-slate-300/80 shrink-0" />;
+    return <FileText className="w-3.5 h-3.5 text-fg-secondary shrink-0" />;
   }
-  return <FileCode2 className="w-3.5 h-3.5 text-[#9a9890] shrink-0" />;
+  return <FileCode2 className="w-3.5 h-3.5 text-fg-muted shrink-0" />;
 }
 
 function computeDiffStats(diff?: string | null): { added: number; removed: number } | null {
@@ -110,10 +115,10 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
 
       return (
         <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left" title={fp}>
-          <span className="text-[#9e9c94] shrink-0">Analyzed</span>
+          <span className="text-fg-secondary shrink-0">Analyzed</span>
           {getFileTypeBadge(name)}
-          <span className="font-medium text-[#eceae4] truncate">{name}</span>
-          {range && <span className="text-[#7a7871] font-mono text-[11.5px] shrink-0">{range}</span>}
+          <span className="font-medium text-fg truncate">{name}</span>
+          {range && <span className="text-fg-muted font-mono text-[11.5px] shrink-0">{range}</span>}
         </div>
       );
     }
@@ -125,9 +130,9 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
 
       return (
         <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left" title={fp}>
-          <span className="text-[#9e9c94] shrink-0">{verb}</span>
+          <span className="text-fg-secondary shrink-0">{verb}</span>
           {getFileTypeBadge(name)}
-          <span className="font-medium text-[#eceae4] truncate">{name}</span>
+          <span className="font-medium text-fg truncate">{name}</span>
           {diffStats && (
             <span className="inline-flex items-center gap-1 font-mono text-[11.5px] ml-1 shrink-0">
               {diffStats.added > 0 && <span className="text-emerald-400">+{diffStats.added}</span>}
@@ -143,11 +148,11 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
       const target = getBasename(String(params.path || '.'));
       return (
         <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left" title={String(params.path || '')}>
-          <span className="text-[#9e9c94] shrink-0">Searched</span>
-          <Search className="w-3.5 h-3.5 text-[#8f8d85] shrink-0" />
-          <span className="font-medium text-[#eceae4] truncate">&ldquo;{query}&rdquo;</span>
+          <span className="text-fg-secondary shrink-0">Searched</span>
+          <Search className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+          <span className="font-medium text-fg truncate">&ldquo;{query}&rdquo;</span>
           {target && target !== '.' && (
-            <span className="text-[#7a7871] truncate text-[12px]">in {target}</span>
+            <span className="text-fg-muted truncate text-[12px]">in {target}</span>
           )}
         </div>
       );
@@ -160,28 +165,98 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
           : getBasename(String(params.path || '.'));
       return (
         <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left" title={String(params.path || '')}>
-          <span className="text-[#9e9c94] shrink-0">Explored</span>
-          <Folder className="w-3.5 h-3.5 text-[#8f8d85] shrink-0" />
-          <span className="font-medium text-[#eceae4] truncate">{target === '.' ? 'workspace' : target}</span>
+          <span className="text-fg-secondary shrink-0">Explored</span>
+          <Folder className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+          <span className="font-medium text-fg truncate">{target === '.' ? 'workspace' : target}</span>
         </div>
       );
     }
 
     if (item.tool === 'bash') {
       const cmd = String(params.command || 'command');
+      const isBg = Boolean(params.background);
       return (
         <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left" title={cmd}>
-          <span className="text-[#9e9c94] shrink-0">Ran</span>
-          <Terminal className="w-3.5 h-3.5 text-[#8f8d85] shrink-0" />
-          <span className="font-mono text-[12.5px] text-[#e2dfd7] truncate">{cmd}</span>
+          <span className="text-fg-secondary shrink-0">{isBg ? 'Started bg' : 'Ran'}</span>
+          <Terminal className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+          <span className="font-mono text-[12.5px] text-fg truncate">{cmd}</span>
+        </div>
+      );
+    }
+
+    if (item.tool === 'bash_output' || item.tool === 'bash_kill') {
+      const tid = String(params.task_id || 'all tasks');
+      return (
+        <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
+          <span className="text-fg-secondary shrink-0">
+            {item.tool === 'bash_kill' ? 'Stopped task' : 'Checked task'}
+          </span>
+          <Terminal className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+          <span className="font-mono text-[12.5px] text-fg truncate">{tid}</span>
+        </div>
+      );
+    }
+
+    if (item.tool === 'todo_write') {
+      const count = Array.isArray(params.todos) ? params.todos.length : 0;
+      return (
+        <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
+          <span className="text-fg-secondary shrink-0">Updated</span>
+          <ListTodo className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span className="font-medium text-fg truncate">task list ({count} items)</span>
+        </div>
+      );
+    }
+
+    if (item.tool === 'memory_read' || item.tool === 'memory_write') {
+      const key = String(params.key || params.scope || 'memory');
+      return (
+        <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
+          <span className="text-fg-secondary shrink-0">
+            {item.tool === 'memory_write' ? 'Saved memory' : 'Read memory'}
+          </span>
+          <Brain className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span className="font-medium text-fg truncate">{key}</span>
+        </div>
+      );
+    }
+
+    if (item.tool === 'web_fetch' || item.tool === 'web_search') {
+      const target = String(params.url || params.query || '');
+      return (
+        <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left" title={target}>
+          <span className="text-fg-secondary shrink-0">
+            {item.tool === 'web_search' ? 'Web search' : 'Fetched'}
+          </span>
+          <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="font-medium text-fg truncate">{target}</span>
+        </div>
+      );
+    }
+
+    if (item.tool === 'ask_user_question') {
+      return (
+        <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
+          <HelpCircle className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span className="font-medium text-fg truncate">Answered agent question</span>
+        </div>
+      );
+    }
+
+    if (item.tool === 'exit_plan_mode') {
+      const title = String(params.title || 'Implementation Plan');
+      return (
+        <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
+          <ClipboardList className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="font-medium text-fg truncate">Plan review: {title}</span>
         </div>
       );
     }
 
     return (
       <div dir="ltr" className="flex items-center gap-1.5 min-w-0 flex-1 text-left">
-        <span className="text-[#9e9c94] shrink-0">Ran</span>
-        <span className="font-medium text-[#eceae4] truncate">{item.tool}</span>
+        <span className="text-fg-secondary shrink-0">Ran</span>
+        <span className="font-medium text-fg truncate">{item.tool}</span>
       </div>
     );
   };
@@ -192,7 +267,7 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
         type="button"
         onClick={() => hasDetails && setExpanded((v) => !v)}
         className={`w-full flex items-center gap-2 py-1 px-2 -mx-2 rounded-lg text-[13px] transition-colors ${
-          hasDetails ? 'hover:bg-white/[0.04] cursor-pointer' : 'cursor-default'
+          hasDetails ? 'hover:bg-tint/[0.04] cursor-pointer' : 'cursor-default'
         }`}
       >
         {renderLabel()}
@@ -204,27 +279,27 @@ function ToolActivityRow({ item }: { item: ToolEventItem }) {
           <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
         )}
         {hasDetails && item.status !== 'running' && (
-          <span className="text-[#6f6d66] shrink-0">
+          <span className="text-fg-muted shrink-0">
             {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
           </span>
         )}
       </button>
 
       {expanded && hasDetails && (
-        <div className="mt-1.5 mb-2.5 ml-2 pl-3 border-l border-white/[0.08] space-y-2">
+        <div className="mt-1.5 mb-2.5 ml-2 pl-3 border-l border-tint/[0.09] space-y-2">
           {item.diff_preview && <DiffViewer diff={item.diff_preview} maxHeight="220px" />}
 
           {item.output !== undefined && item.output !== null && String(item.output).length > 0 && (
             <pre
               dir="ltr"
-              className="max-h-48 overflow-auto rounded-lg border border-white/[0.06] bg-[#1a1918] p-2.5 font-mono text-[11.5px] text-[#c8c5bc] whitespace-pre-wrap"
+              className="max-h-48 overflow-auto rounded-lg border border-tint/[0.07] bg-code p-2.5 font-mono text-[11.5px] text-fg whitespace-pre-wrap"
             >
               {typeof item.output === 'string' ? item.output : JSON.stringify(item.output, null, 2)}
             </pre>
           )}
 
           {item.error && (
-            <div dir="ltr" className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300 font-mono">
+            <div dir="ltr" className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-400 font-mono">
               {item.error}
             </div>
           )}
@@ -244,14 +319,14 @@ export function ToolActivityGroup({ items }: { items: ToolEventItem[] }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 py-1 text-[13px] text-[#9e9c94] hover:text-[#eceae4] transition-colors cursor-pointer"
+        className="inline-flex items-center gap-1.5 py-1 text-[13px] text-fg-secondary hover:text-fg transition-colors cursor-pointer"
       >
         {anyRunning && <CircleLoader size="xs" label="Running tools" />}
         <span>{headline}</span>
         {open ? (
-          <ChevronDown className="w-3.5 h-3.5 text-[#7a7871]" />
+          <ChevronDown className="w-3.5 h-3.5 text-fg-muted" />
         ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-[#7a7871]" />
+          <ChevronRight className="w-3.5 h-3.5 text-fg-muted" />
         )}
       </button>
 

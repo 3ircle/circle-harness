@@ -5,8 +5,10 @@ import threading
 from typing import Any, Callable, Dict, Generator, List, Optional, Type
 
 from .base import Attachment, BaseChatProvider, BrowserStatus, ChatResponse, StreamChunk
+from .chatgpt_browser import ChatGPTBrowserProvider
 from .deepseek_browser import DeepSeekBrowserProvider
 from .qwen_browser import QwenBrowserProvider
+from .zai_browser import ZaiBrowserProvider
 
 
 class ProviderManager:
@@ -25,8 +27,10 @@ class ProviderManager:
     _init_lock = threading.Lock()
 
     _registry: Dict[str, Type[BaseChatProvider]] = {
+        "chatgpt": ChatGPTBrowserProvider,
         "deepseek": DeepSeekBrowserProvider,
         "qwen": QwenBrowserProvider,
+        "zai": ZaiBrowserProvider,
     }
 
     def __init__(self) -> None:

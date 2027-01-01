@@ -44,6 +44,39 @@ class ChatSession(models.Model):
         verbose_name="Worktree Base Ref"
     )
 
+    # Context Compaction, Live Todos, and Active Plan State
+    compacted_summary = models.TextField(
+        blank=True,
+        default="",
+        verbose_name="Compacted Context Summary"
+    )
+    needs_fresh_chat = models.BooleanField(
+        default=False,
+        verbose_name="Start Fresh Provider Thread Next Turn"
+    )
+    todos_json = models.TextField(
+        blank=True,
+        default="[]",
+        verbose_name="Session Live Todo List (JSON)"
+    )
+    active_plan_json = models.TextField(
+        blank=True,
+        default="",
+        verbose_name="Latest Submitted Plan (JSON)"
+    )
+
+    def get_todos(self):
+        import json
+        try:
+            data = json.loads(self.todos_json or "[]")
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def set_todos(self, todos):
+        import json
+        self.todos_json = json.dumps(todos or [], ensure_ascii=False)
+
     @property
     def effective_path(self) -> str:
         """

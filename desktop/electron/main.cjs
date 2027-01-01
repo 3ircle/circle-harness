@@ -253,6 +253,25 @@ ipcMain.handle('shell:openExternal', async (_event, rawUrl) => {
   return true;
 });
 
+ipcMain.handle('window:setTitleBarTheme', async (_event, payload) => {
+  if (!mainWindow || !payload || typeof payload !== 'object') return false;
+  const hexRe = /^#[0-9a-fA-F]{6}$/;
+  const color = typeof payload.color === 'string' && hexRe.test(payload.color) ? payload.color : null;
+  const symbolColor =
+    typeof payload.symbolColor === 'string' && hexRe.test(payload.symbolColor) ? payload.symbolColor : null;
+  try {
+    if (color) {
+      mainWindow.setBackgroundColor(color);
+    }
+    if (process.platform === 'win32' && typeof mainWindow.setTitleBarOverlay === 'function' && color && symbolColor) {
+      mainWindow.setTitleBarOverlay({ color, symbolColor, height: 40 });
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+});
+
 app.whenReady().then(async () => {
   await ensureBackendRunning();
   createWindow();

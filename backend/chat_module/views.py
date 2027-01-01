@@ -16,12 +16,26 @@ from .serializers import (
     ChatMessageSerializer,
     AgentRunSerializer,
     AgentApproveSerializer,
+    AgentCompactSerializer,
+    AgentAnswerSerializer,
+    AgentPlanDecisionSerializer,
     AppSettingsSerializer,
 )
-from .agent_loop import AgentOrchestrator
+from .agent_loop import AgentOrchestrator, PendingInteractionStore
 from utils_module.utils import build_system_prompt, get_default_environment
 from utils_module.worktree import WorktreeManager, validate_git_ref
+from utils_module.memory import (
+    delete_memory_entry,
+    get_memory_snapshot,
+    write_memory_entry,
+)
+from utils_module.commands import (
+    expand_slash_command,
+    list_all_commands,
+    list_workspace_files,
+)
 from tools_module import ToolRegistry, PermissionMode
+from tools_module.builtin.bash import BackgroundProcessManager
 
 
 class PendingApprovalStore:
@@ -111,6 +125,9 @@ class SessionDetailView(generics.GenericAPIView):
                         "base_ref": session.base_ref,
                         "effective_path": session.effective_path,
                         "system_prompt": session.system_prompt,
+                        "todos": session.get_todos(),
+                        "needs_fresh_chat": session.needs_fresh_chat,
+                        "has_compacted_summary": bool(session.compacted_summary),
                         "created_at": session.created_at.isoformat(),
                     },
                 },
@@ -246,7 +263,10 @@ class AgentRunView(generics.GenericAPIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        orchestrator = AgentOrchestrator(approval_store=PendingApprovalStore)
+        orchestrator = AgentOrchestrator(
+            approval_store=PendingApprovalStore,
+            interaction_store=PendingInteractionStore,
+        )
 
         def event_stream():
             for ev_name, ev_data in orchestrator.run_user_turn(
@@ -282,7 +302,10 @@ class AgentApproveView(generics.GenericAPIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        orchestrator = AgentOrchestrator(approval_store=PendingApprovalStore)
+        orchestrator = AgentOrchestrator(
+            approval_store=PendingApprovalStore,
+            interaction_store=PendingInteractionStore,
+        )
 
         def event_stream():
             for ev_name, ev_data in orchestrator.resume_after_approval(
@@ -300,6 +323,282 @@ class AgentApproveView(generics.GenericAPIView):
         resp["Cache-Control"] = "no-cache"
         resp["X-Accel-Buffering"] = "no"
         return resp
+
+
+class AgentCompactView(generics.GenericAPIView):
+    """
+    Compacts a session's conversation into a dense engineering handoff summary
+    and schedules a fresh provider chat thread for the next turn.
+    POST /chat/agent/compact/
+    """
+
+    serializer_class = AgentCompactSerializer
+    renderer_classes = [EventStreamRenderer, JSONRenderer]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        orchestrator = AgentOrchestrator(
+            approval_store=PendingApprovalStore,
+            interaction_store=PendingInteractionStore,
+        )
+
+        def event_stream():
+            for ev_name, ev_data in orchestrator.compact_session(
+                session_id=data["session_id"],
+                provider_name=data.get("provider", "deepseek"),
+                instructions=data.get("instructions", ""),
+                timeout=data.get("timeout", 180.0),
+            ):
+                yield _sse_pack(ev_name, ev_data)
+
+        resp = StreamingHttpResponse(event_stream(), content_type="text/event-stream; charset=utf-8")
+        resp["Cache-Control"] = "no-cache"
+        resp["X-Accel-Buffering"] = "no"
+        return resp
+
+
+class AgentAnswerView(generics.GenericAPIView):
+    """
+    Submits structured user answers for a pending `ask_user_question` tool call
+    and resumes the streaming Agent Loop.
+    POST /chat/agent/answer/
+    """
+
+    serializer_class = AgentAnswerSerializer
+    renderer_classes = [EventStreamRenderer, JSONRenderer]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        orchestrator = AgentOrchestrator(
+            approval_store=PendingApprovalStore,
+            interaction_store=PendingInteractionStore,
+        )
+
+        def event_stream():
+            for ev_name, ev_data in orchestrator.resume_after_question(
+                session_id=data["session_id"],
+                interaction_id=data["interaction_id"],
+                answers=data["answers"],
+                executed_so_far=data.get("executed_so_far", []),
+                provider_name=data.get("provider", "deepseek"),
+                max_steps=data.get("max_steps"),
+                timeout=data.get("timeout", 180.0),
+                message_delay_seconds=data.get("message_delay_seconds"),
+            ):
+                yield _sse_pack(ev_name, ev_data)
+
+        resp = StreamingHttpResponse(event_stream(), content_type="text/event-stream; charset=utf-8")
+        resp["Cache-Control"] = "no-cache"
+        resp["X-Accel-Buffering"] = "no"
+        return resp
+
+
+class AgentPlanDecisionView(generics.GenericAPIView):
+    """
+    Applies user approve/revise decision for a pending `exit_plan_mode` plan review
+    and resumes the streaming Agent Loop.
+    POST /chat/agent/plan-decision/
+    """
+
+    serializer_class = AgentPlanDecisionSerializer
+    renderer_classes = [EventStreamRenderer, JSONRenderer]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        orchestrator = AgentOrchestrator(
+            approval_store=PendingApprovalStore,
+            interaction_store=PendingInteractionStore,
+        )
+
+        def event_stream():
+            for ev_name, ev_data in orchestrator.resume_after_plan_decision(
+                session_id=data["session_id"],
+                interaction_id=data["interaction_id"],
+                approved=data.get("approved", True),
+                target_mode=data.get("target_mode", "accept_edits"),
+                feedback=data.get("feedback", ""),
+                executed_so_far=data.get("executed_so_far", []),
+                provider_name=data.get("provider", "deepseek"),
+                max_steps=data.get("max_steps"),
+                timeout=data.get("timeout", 180.0),
+                message_delay_seconds=data.get("message_delay_seconds"),
+            ):
+                yield _sse_pack(ev_name, ev_data)
+
+        resp = StreamingHttpResponse(event_stream(), content_type="text/event-stream; charset=utf-8")
+        resp["Cache-Control"] = "no-cache"
+        resp["X-Accel-Buffering"] = "no"
+        return resp
+
+
+class SessionMemoryView(generics.GenericAPIView):
+    """
+    Inspects, saves, or deletes project instructions (`CIRCLE.md`) and persistent Auto-Memory entries.
+    GET    /chat/sessions/<session_id>/memory/
+    POST   /chat/sessions/<session_id>/memory/
+    DELETE /chat/sessions/<session_id>/memory/
+    """
+
+    def _get_project_path(self, session_id: str) -> str:
+        session = ChatSession.objects.filter(session_id=session_id.strip()).first()
+        return session.effective_path if session else ""
+
+    def get(self, request, session_id, *args, **kwargs):
+        project_path = self._get_project_path(session_id)
+        return Response(get_memory_snapshot(project_path), status=status.HTTP_200_OK)
+
+    def post(self, request, session_id, *args, **kwargs):
+        project_path = self._get_project_path(session_id)
+        action = str(request.data.get("action") or "upsert").strip().lower()
+
+        if action == "save_circle_md":
+            if not project_path or not os.path.isdir(project_path):
+                return Response(
+                    {"error": "No valid project workspace linked to this session."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            content = str(request.data.get("content") or "")
+            target = os.path.join(project_path, "CIRCLE.md")
+            try:
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(content)
+            except OSError as exc:
+                return Response({"error": f"Failed to write CIRCLE.md: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return Response(
+                {"saved": True, "path": target, "snapshot": get_memory_snapshot(project_path)},
+                status=status.HTTP_200_OK,
+            )
+
+        try:
+            saved = write_memory_entry(
+                key=str(request.data.get("key") or ""),
+                content=str(request.data.get("content") or ""),
+                title=str(request.data.get("title") or ""),
+                memory_type=str(request.data.get("memory_type") or request.data.get("type") or "project"),
+                description=str(request.data.get("description") or ""),
+                project_path=project_path,
+                scope=str(request.data.get("scope") or "project"),
+            )
+            return Response(
+                {"saved": True, "entry": saved, "snapshot": get_memory_snapshot(project_path)},
+                status=status.HTTP_200_OK,
+            )
+        except ValueError as err:
+            return Response({"error": str(err)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def delete(self, request, session_id, *args, **kwargs):
+        project_path = self._get_project_path(session_id)
+        key = str(request.query_params.get("key") or request.data.get("key") or "").strip()
+        scope = str(request.query_params.get("scope") or request.data.get("scope") or "project").strip()
+        if not key:
+            return Response({"error": "'key' is required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            deleted = delete_memory_entry(key=key, project_path=project_path, scope=scope)
+        except ValueError as err:
+            return Response({"error": str(err)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"deleted": deleted, "snapshot": get_memory_snapshot(project_path)},
+            status=status.HTTP_200_OK,
+        )
+
+
+class SessionCommandsView(generics.GenericAPIView):
+    """
+    Lists built-in slash commands, custom `.circle/commands/*.md` commands, and `SKILL.md` skills.
+    GET /chat/sessions/<session_id>/commands/
+    """
+
+    def get(self, request, session_id, *args, **kwargs):
+        session = ChatSession.objects.filter(session_id=session_id.strip()).first()
+        project_path = session.effective_path if session else ""
+        commands = list_all_commands(project_path=project_path, include_template=False)
+        return Response({"count": len(commands), "commands": commands}, status=status.HTTP_200_OK)
+
+
+class SessionCommandExpandView(generics.GenericAPIView):
+    """
+    Expands a slash command or skill template with user arguments.
+    POST /chat/sessions/<session_id>/commands/expand/
+    """
+
+    def post(self, request, session_id, *args, **kwargs):
+        session = ChatSession.objects.filter(session_id=session_id.strip()).first()
+        project_path = session.effective_path if session else ""
+        name = str(request.data.get("name") or "").strip()
+        arguments = str(request.data.get("arguments") or "")
+        expanded = expand_slash_command(name, arguments=arguments, project_path=project_path)
+        if not expanded:
+            return Response({"error": f"Unknown command '/{name}'."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(expanded, status=status.HTTP_200_OK)
+
+
+class SessionFilesView(generics.GenericAPIView):
+    """
+    Lists workspace files and folders matching a query for `@file` autocomplete.
+    GET /chat/sessions/<session_id>/files/?q=<query>&limit=50
+    """
+
+    def get(self, request, session_id, *args, **kwargs):
+        session = ChatSession.objects.filter(session_id=session_id.strip()).first()
+        if not session or not session.effective_path:
+            return Response({"count": 0, "files": []}, status=status.HTTP_200_OK)
+        query = str(request.query_params.get("q") or "")
+        try:
+            limit = int(request.query_params.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        files = list_workspace_files(session.effective_path, query=query, limit=limit)
+        return Response({"count": len(files), "files": files}, status=status.HTTP_200_OK)
+
+
+class SessionClearView(generics.GenericAPIView):
+    """
+    Clears messages and resets the provider thread for `/clear`, keeping project & worktree intact.
+    POST /chat/sessions/<session_id>/clear/
+    """
+
+    def post(self, request, session_id, *args, **kwargs):
+        session = ChatSession.objects.filter(session_id=session_id.strip()).first()
+        if not session:
+            return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
+        ChatMessage.objects.filter(session=session).delete()
+        session.compacted_summary = ""
+        session.needs_fresh_chat = True
+        session.todos_json = "[]"
+        session.active_plan_json = ""
+        session.save(update_fields=["compacted_summary", "needs_fresh_chat", "todos_json", "active_plan_json", "updated_at"])
+        return Response({"cleared": True, "session_id": session.session_id}, status=status.HTTP_200_OK)
+
+
+class BackgroundTasksView(generics.GenericAPIView):
+    """
+    Lists or terminates background bash tasks launched by the agent.
+    GET  /chat/tasks/
+    POST /chat/tasks/  { "action": "kill", "task_id": "bg_..." }
+    """
+
+    def get(self, request, *args, **kwargs):
+        tasks = BackgroundProcessManager.list_all()
+        return Response({"count": len(tasks), "tasks": tasks}, status=status.HTTP_200_OK)
+
+    def post(self, request, *args, **kwargs):
+        action = str(request.data.get("action") or "").strip().lower()
+        task_id = str(request.data.get("task_id") or "").strip()
+        if action == "kill" and task_id:
+            res = BackgroundProcessManager.kill(task_id)
+            if not res:
+                return Response({"error": f"Task '{task_id}' not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"killed": True, "task": res}, status=status.HTTP_200_OK)
+        return Response({"error": "Unsupported action. Use action='kill' with task_id."}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class SessionCreateOrUpdateView(generics.GenericAPIView):
@@ -331,6 +630,8 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
                     "worktree_branch": s.worktree_branch,
                     "base_ref": s.base_ref,
                     "effective_path": s.effective_path,
+                    "todos": s.get_todos(),
+                    "needs_fresh_chat": s.needs_fresh_chat,
                     "message_count": s.messages.count(),
                     "created_at": s.created_at.isoformat(),
                     "updated_at": s.updated_at.isoformat(),
@@ -464,6 +765,8 @@ class SessionCreateOrUpdateView(generics.GenericAPIView):
                 "worktree_branch": session.worktree_branch,
                 "base_ref": session.base_ref,
                 "effective_path": session.effective_path,
+                "todos": session.get_todos(),
+                "needs_fresh_chat": session.needs_fresh_chat,
                 "system_prompt": session.system_prompt,
                 "filename": filename,
             },
